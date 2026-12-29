@@ -293,7 +293,7 @@ class SwfSljitNative {
 
 		var sampleRec = new swf.avm2.SwfAvm2Record();
 		var sampleShape = swf.avm2.SwfAvm2Shape.ROOT;
-		var memBackend = new display.backend.memory.MemoryDisplayBackend();
+		var memBackend = new swf.SwfMemoryDisplayHost();
 		var sampleNode = new display.backend.memory.MemoryDisplayNode();
 		var sampleClip = new swf.SwfMovieClipInstance(null, memBackend, null, [], sampleNode, null, null, 0, null, true);
 		var arrDense = swf.avm2.SwfAvm2Array.allocDenseInts(2);

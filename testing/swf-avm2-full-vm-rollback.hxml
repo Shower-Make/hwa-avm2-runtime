@@ -1,11 +1,6 @@
 -cp src
 -cp testing
 -lib format
--lib hscript
--lib ldtk-haxe-api
--lib slide
--lib domkit
--D hscriptPos
 -D analyzer-optimize
 -main SwfAvm2FullVmRollbackTest
--hl /tmp/swf-avm2-full-vm-rollback.hl
+-hl testing/swf-avm2-full-vm-rollback.hl

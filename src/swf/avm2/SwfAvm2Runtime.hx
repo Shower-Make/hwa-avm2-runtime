@@ -132,6 +132,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	final initializingScripts:Map<Int, Bool> = new Map();
 	final hostTokens:Map<String, Dynamic> = new Map();
 	final hostRoots:Map<Int, SwfAvm2Object> = new Map();
+	public var snapshotHost:Null<SwfAvm2SnapshotHost>;
 	public var onTraceHostRoots:Null<(Dynamic->Void)->Void> = null;
 	public var onCaptureHostState:Null<(Dynamic->SwfAvm2Snapshot.Avm2SnapVal)->Dynamic> = null;
 	public var onRestoreHostState:Null<(Dynamic, SwfAvm2Snapshot.Avm2SnapVal->Dynamic)->Void> = null;
@@ -195,7 +196,6 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	public static var defaultJitEnabled:Bool = true;
 	public var instructionLimit:Int = INSTRUCTION_LIMIT;
 	public var totalInstructionsExecuted:Int = 0;
-	#if avm2_jit_stats
 	// Direct inline-cache calls skip the per-method entry counters.
 	public var jitPicEntries(default, null):Int = 0;
 	// Counts only calls routed through executeArenaMethod, excluding direct PIC/closure calls.
@@ -207,8 +207,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	public var clipWriteHits(default, null):Int = 0;
 	public var clipDynamicWriteHits(default, null):Int = 0;
 	public var clipCallHits(default, null):Int = 0;
-	#end
-	public var jitEnabled:Bool = true;
+	public var jitEnabled:Bool;
 	public var globalGen:Int = 1;
 	public var hasUiAddedRemovedListeners:Bool = false;
 	public var hasUiStagePresenceListeners:Bool = false;
@@ -280,6 +279,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	static inline final MCALL_RANDOM = 13;
 
 	public function new(movie:SwfMovie, ?sharedModule:SwfAbcModule, rngSeed:Int = 0x5A17C0DE, deferScriptInit:Bool = false) {
+		this.jitEnabled = defaultJitEnabled;
 		this.movie = movie;
 		this.rngLow = rngSeed != 0 ? rngSeed : 0x5A17C0DE;
 		this.rngHigh = (rngSeed ^ 0x4F1BBCDC) != 0 ? (rngSeed ^ 0x4F1BBCDC) : 0x9E3779B9;
@@ -478,16 +478,6 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	public function addDisposeCallback(cb:Void->Void):Void {
 		if (cb != null && !_disposed && _disposeCallbacks.indexOf(cb) < 0)
 			_disposeCallbacks.push(cb);
-	}
-
-	inline function cleanupDisposedPeerTokens(clipUid:Int):Void {
-		if (clipUid <= 0) return;
-		var prefix = 'child_sprite:$clipUid';
-		hostTokens.remove(prefix);
-		hostTokens.remove('$prefix:ctrler');
-		hostTokens.remove('$prefix:effect');
-		hostTokens.remove('$prefix:mc_ctrl');
-		hostTokens.remove('attacker:clip_$clipUid');
 	}
 
 	function resolveHostToken(token:String):Dynamic {
@@ -769,7 +759,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 					);
 					vObjs[argStart] = null;
 					if (rcL >= 0) {
-						#if avm2_jit_stats jitPicEntries++; #end
+						jitPicEntries++;
 						var endGasL = jitVmState.getI32(0);
 						if (startGasL > endGasL)
 							totalInstructionsExecuted += (startGasL - endGasL);
@@ -852,7 +842,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 		else if (depthIdx >= DEPTH_LIMIT)
 			throw new Avm2VmTrap("call depth limit exceeded");
 
-		#if avm2_jit_stats arenaEntries++; #end
+		arenaEntries++;
 		if (diagnostics.watchMethods) diagnostics.enter(this,unitIndex,methodIndex,body.globalBodyId,argBase,nargs);
 		var activeReceiver = receiver != null ? receiver : global;
 		var activeSuper = boundSuper != null ? boundSuper : activeReceiver.classInfo;
@@ -912,7 +902,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 							jitVmState, jitVmState, jitVmState, null
 						);
 						if (fastTag >= 0) {
-							#if avm2_jit_stats rm.entries++; #end
+							rm.entries++;
 							var endGas = jitVmState.getI32(0);
 							if (startGas > endGas)
 								totalInstructionsExecuted += (startGas - endGas);
@@ -1006,7 +996,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 							}
 						}
 						if (SwfJitHost.tryRun(this, activeReceiver, activeCls, bundle, jid, jitArgBase, depthIdx)) {
-							#if avm2_jit_stats rm.entries++; #end
+							rm.entries++;
 							if (previous == null && allocsSinceGc >= 512)
 								collectGarbage();
 							return;
@@ -1177,7 +1167,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 				mixedSlot = -1;
 			} else if ((activeReceiver.clip != null && mPlan.regionOps * 3 < body.opCount)
 				|| (host != null && mPlan.regionOps == 0)) {
-				#if avm2_jit_stats mixedSparseClipSkips++; #end
+				mixedSparseClipSkips++;
 				mixedSlot = -1;
 			}
 		}
@@ -1197,7 +1187,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 						var uPlan = uEntry.unitMixedJit.plans[uSlot];
 						if ((activeReceiver.clip != null && uPlan.regionOps * 3 < body.opCount)
 							|| (host != null && uPlan.regionOps == 0)) {
-							#if avm2_jit_stats mixedSparseClipSkips++; #end
+							mixedSparseClipSkips++;
 						} else {
 							mixed = uEntry.unitMixedJit;
 							mixedSlot = uSlot;

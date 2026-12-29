@@ -2,13 +2,11 @@
 
 import display.Affine2D;
 import display.DisplayPoint;
-import display.IDisplayBackend;
 import display.IDisplayMeshBackend.MeshBatch;
 import display.IDisplayMeshBackend.MeshVertex;
 import display.IDisplayNode;
 import display.IDisplayObject;
 import display.IDisplayTile;
-import display.IDisplayTileFactory;
 import display.drawable.IImage;
 import display.filter.ColorMatrix.ColorMatrixOps;
 import display.ui.IDisplayText;
@@ -148,8 +146,6 @@ typedef LoadedBranchSwf = {
 /** Shared UI & Resource context attached to a Master UI `SwfAvm2Runtime`. */
 class SwfAvm2UiContext {
 	public final runtime:SwfAvm2Runtime;
-	public final backend:IDisplayBackend;
-	public final tileFactory:IDisplayTileFactory;
 	public final displayHost:swf.SwfDisplayHost;
 	public final stageRoot:IDisplayObject;
 	public final currentDomain:SwfAvm2Domain;
@@ -160,7 +156,6 @@ class SwfAvm2UiContext {
 	public var sharedObjectDirectory:Null<String>;
 	public final sharedObjects:Map<String, SwfAvm2Record> = new Map();
 
-	public var readBytes:String->Null<Bytes>;
 	public final capabilities:SwfAvm2HostCapabilities;
 	public var onRequestSoftKeyboard:Null<SwfAvm2Object->Bool>;
 	public var keyboardStateAccessible = false;
@@ -266,28 +261,14 @@ class SwfAvm2UiContext {
 	var lastMouseX:Float = -1.0;
 	var lastMouseY:Float = -1.0;
 
-	public function new(runtime:SwfAvm2Runtime, ?backend:IDisplayBackend, ?tileFactory:IDisplayTileFactory,
-			?stageRoot:IDisplayObject, ?readBytes:String->Null<Bytes>, ?capabilities:SwfAvm2HostCapabilities) {
+	public function new(runtime:SwfAvm2Runtime, ?capabilities:SwfAvm2HostCapabilities, ?stageRoot:IDisplayObject) {
 		this.runtime = runtime;
-		var activeBackend = backend == null ? new display.backend.memory.MemoryDisplayBackend() : backend;
-		var activeTileFactory = tileFactory == null ? activeBackend.createTileFactory() : tileFactory;
-		if (activeTileFactory == null) {
-			var memoryBackend = new display.backend.memory.MemoryDisplayBackend();
-			activeTileFactory = memoryBackend.createTileFactory();
-		}
-		var activeStageRoot = stageRoot == null ? activeBackend.createRoot() : stageRoot;
-		this.backend = activeBackend;
-		this.tileFactory = activeTileFactory;
-		this.stageRoot = activeStageRoot;
-		this.readBytes = readBytes;
-		this.capabilities = capabilities != null ? capabilities : SwfAvm2HostCapabilities.fallback(readBytes, activeBackend, activeTileFactory);
+		this.capabilities = capabilities ?? SwfAvm2HostCapabilities.fallback();
 		if (this.capabilities.resources == null)
-			this.capabilities.resources = SwfAvm2HostCapabilities.fallback(readBytes).resources;
-		if (this.capabilities.display == null)
-			this.capabilities.display = SwfAvm2HostCapabilities.legacyDisplay(activeBackend, activeTileFactory);
-		this.displayHost = this.capabilities.display;
-		if (sharedObjectDirectory == null && this.capabilities.resources != null)
-			sharedObjectDirectory = this.capabilities.resources.savesDirectory();
+			this.capabilities.resources = SwfAvm2HostCapabilities.fallback().resources;
+		this.displayHost = this.capabilities.display ?? new swf.SwfMemoryDisplayHost();
+		this.stageRoot = stageRoot ?? displayHost.createRoot();
+		sharedObjectDirectory = this.capabilities.resources.savesDirectory();
 
 		var rootRec = runtime.applicationDomainObject();
 		this.currentDomain = new SwfAvm2Domain(runtime, null, rootRec);
@@ -306,45 +287,37 @@ class SwfAvm2UiContext {
 		// Create Stage SwfAvm2Object wrapping stageRoot
 		stageObj = @:privateAccess runtime.allocateObject(null, null, "flash.display.Stage", null, false);
 		runtime.pinHostObject(stageObj);
-		var stgPeer = new SwfAvm2UiPeer(this, stageObj, PK_STAGE, stageRoot);
+		var stgPeer = new SwfAvm2UiPeer(this, stageObj, PK_STAGE, this.stageRoot);
 		stageObj.uiPeer = stgPeer;
 	}
 
 	public inline function createDisplayRoot(?parent:IDisplayObject):IDisplayObject {
-		return capabilities.display != null ? capabilities.display.createRoot(parent) : backend.createRoot(parent);
+		return displayHost.createRoot(parent);
 	}
 
 	public inline function createDisplayImage(?tile:IDisplayTile, ?parent:IDisplayObject):IImage {
-		return capabilities.display != null ? capabilities.display.createImage(tile, parent) : backend.createImage(tile, parent);
+		return displayHost.createImage(tile, parent);
 	}
 
 	public inline function createDisplayText(?parent:IDisplayObject):IDisplayText {
-		return capabilities.display != null ? capabilities.display.createText(parent) : backend.createText(parent);
+		return displayHost.createText(parent);
 	}
 
 	public inline function createDisplayRgba(width:Int, height:Int, bytes:Bytes, x:Float, y:Float,
 			?displayWidth:Float, ?displayHeight:Float):IDisplayTile {
-		return capabilities.display != null
-			? capabilities.display.createRgba(width, height, bytes, x, y, displayWidth, displayHeight)
-			: tileFactory.createRgba(width, height, bytes, x, y, displayWidth, displayHeight);
+		return displayHost.createRgba(width, height, bytes, x, y, displayWidth, displayHeight);
 	}
 
 	public inline function disposeDisplayTile(tile:IDisplayTile):Void {
-		if (capabilities.display != null)
-			capabilities.display.disposeTile(tile);
-		else
-			tileFactory.disposeTile(tile);
+		displayHost.disposeTile(tile);
 	}
 
 	public inline function decodeDisplayImage(bytes:Bytes):Null<display.RasterImage> {
-		return capabilities.display != null ? capabilities.display.decodeImage(bytes) : backend.decodeImage(bytes);
+		return displayHost.decodeImage(bytes);
 	}
 
 	public inline function swapDisplayDepth(a:IDisplayNode, b:IDisplayNode):Void {
-		if (capabilities.display != null)
-			capabilities.display.zSwap(a, b);
-		else
-			backend.zSwap(a, b);
+		displayHost.zSwap(a, b);
 	}
 
 	public static inline function stripUrlQueryAndHash(rawUrl:String):String {
@@ -359,12 +332,12 @@ class SwfAvm2UiContext {
 		if (rawUrl == null || rawUrl == "")
 			return null;
 		var norm = normalizeAssetPath(rawUrl);
-		var b = capabilities.resources != null ? capabilities.resources.readBytes(norm) : (readBytes == null ? null : readBytes(norm));
+		var b = capabilities.resources.readBytes(norm);
 		if (b != null)
 			return b;
 		var cleanRaw = stripUrlQueryAndHash(rawUrl);
 		if (cleanRaw != norm)
-			return capabilities.resources != null ? capabilities.resources.readBytes(cleanRaw) : (readBytes == null ? null : readBytes(cleanRaw));
+			return capabilities.resources.readBytes(cleanRaw);
 		return null;
 	}
 
@@ -524,7 +497,7 @@ class SwfAvm2UiContext {
 		var rootObj:Null<SwfAvm2Object> = null;
 		if (useTimelineClip) {
 			var assets = movieAssets.get(m);
-			var clip = new SwfMovieClipInstance(m, backend, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, true, null, displayHost);
+			var clip = new SwfMovieClipInstance(m, displayHost, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, true, null);
 			rootObj = @:privateAccess runtime.materializeClipPeer(clip);
 			if (rootObj != null) {
 				documentRoot = rootObj;
@@ -543,7 +516,7 @@ class SwfAvm2UiContext {
 			rootObj = runtime.instantiateClassInfo(cls, []);
 		if (rootObj == null) {
 			var assets = movieAssets.get(m);
-			var clip = new SwfMovieClipInstance(m, backend, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, false, null, displayHost);
+			var clip = new SwfMovieClipInstance(m, displayHost, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, false, null);
 			rootObj = runtime.objectFor(clip);
 		}
 		if (rootObj != null) {
@@ -654,10 +627,10 @@ class SwfAvm2UiContext {
 
 		var rootClip:SwfMovieClipInstance = null;
 		try {
-			rootClip = new SwfMovieClipInstance(subMovie, backend, subAssets.createLeaf, null, null, null, runtime, 0, null, false, null, displayHost);
+			rootClip = new SwfMovieClipInstance(subMovie, displayHost, subAssets.createLeaf, null, null, null, runtime, 0, null, false, null);
 		} catch (clipErr:Dynamic) {
 			trace('[AVM2 Loader] Warning: branch SWF root timeline init failed (${Std.string(clipErr)}), falling back to symbol-only container');
-			rootClip = new SwfMovieClipInstance(subMovie, backend, subAssets.createLeaf, [], null, null, runtime, 0, null, false, null, displayHost);
+			rootClip = new SwfMovieClipInstance(subMovie, displayHost, subAssets.createLeaf, [], null, null, runtime, 0, null, false, null);
 		}
 		var rootPeer = runtime.objectFor(rootClip);
 		var handle:LoadedBranchSwf = {
@@ -939,6 +912,11 @@ class SwfAvm2UiContext {
 	}
 
 	/** Dispose all UI GPU textures, child SWFs, timers, managed BitmapData tiles, and movie leases. */
+	public function stopActiveChannels():Void {
+		if (activeSoundChannels.length == 0) return;
+		for (channel in activeSoundChannels.copy()) channel.stopSoundChannel();
+	}
+
 	public function dispose():Void {
 		if (isDisposed)
 			return;
@@ -957,9 +935,7 @@ class SwfAvm2UiContext {
 		asyncQueue.resize(0);
 		activeBatchRoots.resize(0);
 
-		for (ch in activeSoundChannels.copy())
-			if (ch != null) ch.soundStopFn = null;
-		activeSoundChannels.resize(0);
+		stopActiveChannels();
 
 		for (p in dirtyTransforms)
 			if (p != null) { p.inDirtyTransforms = false; p.uiTransformDirty = false; }
@@ -991,7 +967,7 @@ class SwfAvm2UiContext {
 		managedTileRefs.clear();
 		managedTilesByKey.clear();
 		for (t in orphanTiles)
-			tileFactory.disposeTile(t);
+			displayHost.disposeTile(t);
 
 		var allAssets:Array<SwfVisualAssets> = [];
 		for (_ => a in movieAssets)
@@ -1041,7 +1017,7 @@ class SwfAvm2UiContext {
 		var assets = movieAssets.get(ownerMovie);
 		switch (symbol.definition) {
 			case TClip(_, _, _), TButton(_, _, _):
-				var clip = SwfMovieClipInstance.fromSymbol(ownerMovie, symbol.characterId, backend, assets != null ? assets.createLeaf : null, runtime, true, displayHost);
+				var clip = SwfMovieClipInstance.fromSymbol(ownerMovie, symbol.characterId, displayHost, assets != null ? assets.createLeaf : null, runtime, true);
 				peer.clip = clip;
 				@:privateAccess runtime.bindExistingPeerToClip(clip, peer);
 				var uiPeer = SwfAvm2UiPeer.ensure(this, peer, PK_CONTAINER);
@@ -3906,12 +3882,13 @@ class SwfAvm2UiPeer {
 						var vol = st != null ? dynNumOr(st.values.get("volume"), 1.0) : 1.0;
 						var stopHandle:Null<Void->Void> = null;
 						if (ctx != null && pcm != null && ctx.capabilities.media != null)
-							stopHandle = ctx.capabilities.media.playPcm(pcm, args.length > 0 ? SwfAvm2Builtins.toNumber(args[0]) : 0., loops, vol);
+							stopHandle = ctx.capabilities.media.playPcm(pcm, args != null && args.length > 0 ? SwfAvm2Builtins.toNumber(args[0]) : 0., loops, vol);
 						else if (ctx != null && soundUrl != "" && ctx.capabilities.media != null)
 							stopHandle = ctx.capabilities.media.playSound(ctx.normalizeAssetPath(soundUrl), loops, vol);
 						var chObj = @:privateAccess rt.allocateObject(null, null, "flash.media.SoundChannel", null, false);
 						var chPeer = new SwfAvm2UiPeer(ctx, chObj, PK_SOUND_CHANNEL);
 						chPeer.soundVolume = vol;
+						chPeer.soundUrl = soundUrl;
 						chPeer.soundStopFn = stopHandle;
 						chPeer.originUnitIndex = rt.currentCallerUnitIndex();
 						if (st != null) chPeer.soundTransformRec = st;

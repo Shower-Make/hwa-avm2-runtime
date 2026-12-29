@@ -234,12 +234,12 @@ class SwfMixedHot {
 						scopeSlotRead(v, s - 2, a, b);
 						scopeSlotRead(v, s - 1, sc2, sl2);
 					});
-					#if avm2_jit_stats plan.hotGroups++; #end
+					plan.hotGroups++;
 					pc += 4;
 					continue;
 				}
 				plan.steps[pc].hot = new SwfMixedHot(2, (v, s) -> scopeSlotRead(v, s - 1, a, b));
-				#if avm2_jit_stats plan.hotGroups++; #end
+				plan.hotGroups++;
 				pc += 2;
 				continue;
 			}
@@ -258,7 +258,7 @@ class SwfMixedHot {
 					v.vObjs[s - 1] = null;
 					v.writeSlotAt(VM.asObject(v.boxAt(s - 2)), v.current.unitIndex, b, s - 1);
 				});
-				#if avm2_jit_stats plan.hotGroups++; #end
+				plan.hotGroups++;
 				pc += 2;
 				continue;
 			}
@@ -277,7 +277,7 @@ class SwfMixedHot {
 								receiver(v, s);
 								setFlI(v, s + 2);
 							}, null, flSite);
-							#if avm2_jit_stats plan.hotGroups++; #end
+							plan.hotGroups++;
 							pc += 5;
 							continue;
 						}
@@ -292,7 +292,7 @@ class SwfMixedHot {
 								receiver(v, s);
 								setFlF(v, s + 2);
 							}, null, flSite);
-							#if avm2_jit_stats plan.hotGroups++; #end
+							plan.hotGroups++;
 							pc += 5;
 							continue;
 						}
@@ -303,7 +303,7 @@ class SwfMixedHot {
 				var lGroup = lexGroup(plan, pc, end, body.nameLocals[a]);
 				if (lGroup != null) {
 					plan.steps[pc].hot = lGroup;
-					#if avm2_jit_stats plan.hotGroups++; #end
+					plan.hotGroups++;
 					pc += lGroup.width;
 					continue;
 				}
@@ -315,7 +315,7 @@ class SwfMixedHot {
 			if (op == Op.GET_THIS && next == Op.GET_PROP && body.nameStaticFlags[b] != 0) {
 				var group = fieldGroup(plan, pc, end, body.nameLocals[b]);
 				plan.steps[pc].hot = group;
-				#if avm2_jit_stats plan.hotGroups++; #end
+				plan.hotGroups++;
 				pc += group.width;
 				continue;
 			}
@@ -340,7 +340,7 @@ class SwfMixedHot {
 						if (isLoc2) local(v,s-1,c); else integer(v,s-1,c);
 						run4(v,s);
 					});
-					#if avm2_jit_stats plan.hotGroups++; #end
+					plan.hotGroups++;
 					pc += 4;
 					continue;
 				}
@@ -354,9 +354,7 @@ class SwfMixedHot {
 				continue;
 			}
 			plan.steps[pc].hot = new SwfMixedHot(width, bind(last, op, a, pair ? next : -1, b));
-			#if avm2_jit_stats
 			plan.hotGroups++;
-			#end
 			pc += width;
 		}
 	}
@@ -452,9 +450,7 @@ class SwfMixedHot {
 			span.compiled = (v, _, _, _) -> {
 				v.remaining -= spanLen;
 				v.totalInstructionsExecuted += spanLen;
-				#if avm2_jit_stats
 				if (tailHot != 0) plan.hotOps += tailHot;
-				#end
 				return 0.0;
 			};
 			return;
@@ -468,7 +464,7 @@ class SwfMixedHot {
 					var sp = stack + h0;
 					v.remaining -= c0;
 					v.totalInstructionsExecuted += c0;
-					#if avm2_jit_stats if (hc0 != 0) plan.hotOps += hc0; #end
+					if (hc0 != 0) plan.hotOps += hc0;
 					f.curPc = p0;
 					f.sp = sp;
 					a0(v, sp);
@@ -480,7 +476,7 @@ class SwfMixedHot {
 					var sp = stack + h0;
 					v.remaining -= c0;
 					v.totalInstructionsExecuted += c0;
-					#if avm2_jit_stats if (hc0 != 0) plan.hotOps += hc0; #end
+					if (hc0 != 0) plan.hotOps += hc0;
 					f.curPc = p0;
 					f.sp = sp;
 					return r0(v, sp, st);
@@ -491,7 +487,7 @@ class SwfMixedHot {
 					var sp = stack + h0;
 					v.remaining -= c0;
 					v.totalInstructionsExecuted += c0;
-					#if avm2_jit_stats if (hc0 != 0) plan.hotOps += hc0; #end
+					if (hc0 != 0) plan.hotOps += hc0;
 					f.curPc = p0;
 					f.sp = sp;
 					a0(v, sp);
@@ -509,14 +505,14 @@ class SwfMixedHot {
 				var sp0 = stack + h0;
 				v.remaining -= c0;
 				v.totalInstructionsExecuted += c0;
-				#if avm2_jit_stats if (hc0 != 0) plan.hotOps += hc0; #end
+				if (hc0 != 0) plan.hotOps += hc0;
 				f.curPc = p0; f.sp = sp0;
 				if (a0 != null) a0(v, sp0);
 				if (v.remaining < c1) return ctx.stepTail(spanEnd, st1, stack);
 				var sp1 = stack + h1;
 				v.remaining -= c1;
 				v.totalInstructionsExecuted += c1;
-				#if avm2_jit_stats if (hc1 != 0) plan.hotOps += hc1; #end
+				if (hc1 != 0) plan.hotOps += hc1;
 				f.curPc = p1; f.sp = sp1;
 				if (a1 != null) a1(v, sp1);
 				return r1 != null ? r1(v, sp1, st) : 0.0;
@@ -539,7 +535,7 @@ class SwfMixedHot {
 					}
 					if (!SwfMixedOps.readSlot(v, f.receiver, stack + sg.guardOff, sg.field))
 						return ctx.stepTail(spanEnd, sg.guardPc, stack);
-					#if avm2_jit_stats plan.fieldHits++; #end
+					plan.fieldHits++;
 				} else if (sg.lexSite != null) {
 					if (sg.preCost != 0) {
 						v.remaining -= sg.preCost;
@@ -551,7 +547,7 @@ class SwfMixedHot {
 				var sp = stack + sg.spOff;
 				v.remaining -= sg.cost;
 				v.totalInstructionsExecuted += sg.cost;
-				#if avm2_jit_stats if (sg.hotCost != 0) plan.hotOps += sg.hotCost; #end
+				if (sg.hotCost != 0) plan.hotOps += sg.hotCost;
 				f.curPc = sg.endPc;
 				f.sp = sp;
 				if (sg.action != null)
@@ -562,7 +558,7 @@ class SwfMixedHot {
 					return ctx.stepTail(spanEnd, tailStart, stack);
 				v.remaining -= tailCost;
 				v.totalInstructionsExecuted += tailCost;
-				#if avm2_jit_stats if (tailHot != 0) plan.hotOps += tailHot; #end
+				if (tailHot != 0) plan.hotOps += tailHot;
 			}
 			return hasTailRead ? lastSeg.read(v, stack + lastSeg.spOff, st) : 0.0;
 		};

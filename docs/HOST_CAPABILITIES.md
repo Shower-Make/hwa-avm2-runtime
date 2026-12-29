@@ -1,57 +1,28 @@
 # Host capability boundary
 
-The runtime owns ActionScript and SWF semantics. A host owns resources that
-need a renderer, an audio device, a video decoder, a network stack, or a local
-filesystem.
+The runtime owns ActionScript and generic SWF semantics. A host supplies services that require a concrete renderer, device, decoder, network stack, or project resource policy.
 
 ## Runtime-owned behavior
 
-- Sprite, MovieClip, Bitmap, BitmapData, Graphics, TextField, and related
-  playerglobal types
+- Sprite, MovieClip, Bitmap, BitmapData, Graphics, TextField, and related playerglobal state
 - Property, event, timeline, and error semantics
-- BitmapData pixel storage and deterministic memory operations
-- Sound and Video state objects when no device is attached
-- Resource identity and snapshot references
+- CPU-backed BitmapData storage and deterministic pixel operations
+- Logical bitmap, sound and video state with headless fallbacks
+- Stable host resource identities in whole-VM snapshots
 
 ## Host-provided capabilities
 
-- Display node creation and parenting
-- Texture upload and image decoding
-- Text rasterization
-- Sound sample decoding and playback
-- Video frame decoding and presentation
-- Network and filesystem access
-- Clock, input, and platform notification sources
+- Display node creation and parenting, text and image peers, tile upload/disposal, decode, mesh creation, and z-order operations
+- Filesystem and project asset policy, save directories and persistence
+- PCM and sound playback, device fonts, video presentation and decoders
+- Network, clock, input and platform notifications
 
-The callback boundary is `SwfAvm2HostCapabilities`. Its display, resource,
-media, font, and video callbacks are optional. `SwfDisplayHost` is also used
-by generic SWF timeline and visual-asset code. The display capability covers
-node creation, text/image creation, RGBA tile upload/disposal, image decode,
-mesh creation, and z-order operations. Existing backend and tile-factory
-constructors remain available through a migration adapter.
+SwfAvm2HostCapabilities holds optional display, resource, media, font, and video callbacks. SwfDisplayHost is also used by generic timeline and visual-asset code. Application services can remain absent when their APIs are not used. In headless mode the runtime creates logical in-memory nodes and deterministic state without a renderer or device.
 
-The resource capability includes byte and text reads, path normalization,
-save-directory lookup, file metadata, deletion, moves, and atomic text writes.
-The default local implementation is platform-neutral at the API boundary.
-Projects may inject their own asset lookup and persistence rules.
-
-The media capability owns PCM playback, path-based playback, global stop, and
-the optional multi-channel-audio capability query. Device-font queries use the
-font capability. The former UI-context callbacks for these operations have
-been retired.
-
-## Fallback rules
-
-The runtime must remain usable without a host implementation. Pure memory
-operations continue to work. Display creation returns a stable in-memory peer.
-Sound may complete silently. Video may expose metadata and an empty frame
-stream. Unsupported operations raise the standard AVM2 error through the same
-path used by a connected host.
+BitmapData pixels remain CPU-owned in the runtime. Spirit bitmaps and media APIs keep their runtime-facing types and state. Projects link concrete image upload, audio output, or video decode implementations only when required.
 
 ## Snapshot rules
 
-The snapshot contract is to store AVM2-visible state and stable host resource
-identities while excluding GPU objects, device handles, windows, and decoder
-internals. The existing `SVHostToken` value and host capture/restore callbacks
-provide the initial identity mechanism. A dedicated, versioned host-resource
-schema and restore lifecycle remain migration work.
+Snapshots contain VM-visible state, deterministic CPU data, and stable host resource identities. GPU resources, device handles, decoder internals and active audio channels are excluded. Snapshot resource identities have a versioned schema and are validated before restore. Restore stops old audio handles, restores VM state, then calls the host to reconcile the complete resource binding list, including an empty list.
+
+The application's older arbitrary hostState snapshot callbacks remain application-owned. Their payload is not covered by the new serializable identity contract.

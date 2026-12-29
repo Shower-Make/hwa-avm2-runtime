@@ -1,4 +1,4 @@
-package display.filter;
+﻿package display.filter;
 import display.IDisplayNode;
 
 /**
@@ -7,7 +7,7 @@ import display.IDisplayNode;
 	会被 h2d.Object.filter 单引用覆盖"的方案。
 
 	- 语义引擎无关：模糊 / 发光 / 内建后处理效果 / 清空 / 释放。
-	- 工厂 `IDisplayBackend.createNodeFilters`；不支持的后端允许返回 null，调用方 null 兜底。
+	- 渲染宿主的滤镜实现；不支持的后端允许返回 null，调用方 null 兜底。
 
 	heaps 后端内部用 `h2d.Group` 组合多个子滤镜，规避单引用覆盖问题；
 	子滤镜对象跨 set 调用复用（只改参数不重建）。

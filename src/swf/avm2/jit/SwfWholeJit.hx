@@ -2770,11 +2770,9 @@ class SwfWholeJit {
 				return false;
 		}
 
-		#if avm2_jit_stats
 		plan.entries++;
 		plan.fieldHits += state.getI32(44) + wc.directFieldReads;
 		vm.jitPicEntries += state.getI32(104);
-		#end
 
 		// Sync remaining gas, dirtyCounter, and refMutatedSinceGc
 		var endGas = state.getI32(0);
@@ -2994,7 +2992,7 @@ class SwfWholeJit {
 		var wc = (group != null && mSlot >= 0 && mSlot < group.length) ? group[mSlot] : null;
 		if (wc == null) return 4;
 
-		#if avm2_jit_stats wc.plan.callbacks++; #end
+		wc.plan.callbacks++;
 
 		// 1. Sync gas from C -> VM before running any Haxe / nested AVM2 execution!
 		var curGas = state.getI32(0);

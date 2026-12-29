@@ -727,7 +727,7 @@ class SwfMixedOps {
 									);
 									_picDepth = pDepth;
 									if (rc >= 0) {
-										#if avm2_jit_stats v.jitPicEntries++; #end
+										v.jitPicEntries++;
 										var endGas = picSt.getI32(0);
 										if (startGas > endGas)
 											v.totalInstructionsExecuted += (startGas - endGas);

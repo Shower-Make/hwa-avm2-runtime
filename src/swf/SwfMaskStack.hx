@@ -1,6 +1,6 @@
 package swf;
 
-import display.IDisplayBackend;
+import swf.SwfDisplayHost.SwfTimelineDisplay;
 import display.IDisplayNode;
 import display.IDisplayObject;
 import swf.SwfModel.SwfPlacement;
@@ -8,13 +8,13 @@ import swf.SwfModel.SwfPlacement;
 /** Places children directly into their final clipDepth groups in ascending depth order. */
 class SwfMaskStack {
 	final root:IDisplayObject;
-	final backend:IDisplayBackend;
+	final backend:SwfTimelineDisplay;
 	final groups:Map<Int, MaskGroup> = [];
 	final active:Array<MaskGroup> = [];
 	var parent:IDisplayObject;
 	var index:Int;
 
-	public function new(root:IDisplayObject, backend:IDisplayBackend) {
+	public function new(root:IDisplayObject, backend:SwfTimelineDisplay) {
 		this.root = root;
 		this.backend = backend;
 	}

@@ -2,10 +2,11 @@
 setlocal
 cd /d "%~dp0"
 if not exist "sljit_src\sljitLir.c" (
-    powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath 'sljit_src.zip' -DestinationPath '.'"
-    if errorlevel 1 exit /b 1
+    echo [ERROR] Missing vendored SLJIT sources. Check the runtime checkout.
+    exit /b 1
 )
 if not defined HL_DIR for %%I in (hl.exe) do set "HL_DIR=%%~dp$PATH:I"
+if defined HL_DIR for %%I in ("%HL_DIR%\.") do set "HL_DIR=%%~fI\"
 if not defined HL_INCLUDE if defined HL_DIR set "HL_INCLUDE=%HL_DIR%include"
 if not exist "%HL_INCLUDE%\hl.h" (
     echo [ERROR] Put hl.exe on PATH or set HL_INCLUDE to the folder containing hl.h.

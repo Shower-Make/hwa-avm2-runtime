@@ -33,6 +33,15 @@ class SwfAvm2Pcm {
 		src.position += data.length;
 	}
 
+	/** Copy the owned sample bytes and the Sound.extract cursor across rollback. */
+	public function copy():SwfAvm2Pcm {
+		var src = SwfAvm2ByteArray.fromBytes(null, data);
+		src.littleEndian = littleEndian;
+		var clone = new SwfAvm2Pcm(null, [src, frames, floats ? "float" : "short", channels == 2, rate], sourceBytes);
+		clone.cursor = cursor;
+		return clone;
+	}
+
 	function sample(frame:Int, channel:Int):Float {
 		var index = frame * channels + (channels == 1 ? 0 : channel);
 		if (floats) {

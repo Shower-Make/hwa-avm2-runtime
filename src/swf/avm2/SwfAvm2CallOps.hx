@@ -128,7 +128,7 @@ class SwfAvm2CallOps {
 				return cachedFn;
 		}
 		var createdFn:SwfAvm2Function = buildNativeMethod(vm, object, property);
-		if (createdFn != null && !(vm.host != null && object.clip == vm.host.library && property == "defineAction")) {
+		if (createdFn != null && !(vm.host != null && object.clip == vm.host.library && vm.host.isDynamicLibraryFallbackBlocked(property))) {
 			if (object._nativeFnCache == null)
 				object._nativeFnCache = new Map();
 			object._nativeFnCache.set(property, createdFn);

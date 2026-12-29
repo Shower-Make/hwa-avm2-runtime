@@ -22,13 +22,9 @@ class SwfMixedJit {
 	public static inline var RESUME_CALL = 7;
 	public static inline var IMPLICIT_THROW = 8;
 	public static inline var MAX_BODY_OPS = 768;
-	#if avm2_jit_stats
 	public static var onReject:Null<(Avm2DecodedBody,String)->Void>;
-	#end
 	public static inline function reject(body:Avm2DecodedBody, reason:String):Bool {
-		#if avm2_jit_stats
 		if (onReject != null) onReject(body, reason);
-		#end
 		return false;
 	}
 	public static var enableRegions = true;
@@ -82,7 +78,7 @@ class SwfMixedJit {
 			};
 			for (name => trait in methods) {
 				if (trait.unitIndex != cls.unitIndex || name.indexOf(":") >= 0 || name.indexOf(".") >= 0
-					|| @:privateAccess SwfAbcToHlJit.isDeferredEntryName(!isStatic && cls.isSubtypeOf("flash.display.DisplayObject"), name))
+					|| @:privateAccess SwfAbcToHlJit.isDeferredEntryName(module, !isStatic && cls.isSubtypeOf("flash.display.DisplayObject"), name))
 					continue;
 				if (kind == 0 && (isStatic ? cls.staticGetters.exists(name) || cls.staticSetters.exists(name)
 					: cls.getters.exists(name) || cls.setters.exists(name)))
@@ -141,7 +137,7 @@ class SwfMixedJit {
 				var list = kind == 0 ? def.globalMethods : (kind == 1 ? def.globalGetters : def.globalSetters);
 				for (t in list) {
 					if (t.unitIndex != unitIndex || t.name.indexOf(":") >= 0 || t.name.indexOf(".") >= 0
-						|| @:privateAccess SwfAbcToHlJit.isDeferredEntryName(false, t.name)) continue;
+						|| @:privateAccess SwfAbcToHlJit.isDeferredEntryName(module, false, t.name)) continue;
 					var label = kind == 0 ? "global." + t.name : (kind == 1 ? "get global." : "set global.") + t.name;
 					candidate(module.getDecodedBody(t.unitIndex, t.methodIndex), label);
 				}
@@ -231,7 +227,7 @@ class SwfMixedJit {
 			}
 		}
 		if (plan.casts.length != 0 && !canCast(vm, plan)) {
-			#if avm2_jit_stats plan.castMisses++; #end
+			plan.castMisses++;
 			vm.executeTape(frame, plan.method.body);
 			return;
 		}
@@ -263,16 +259,14 @@ class SwfMixedJit {
 		// exceptions inside MixedInvocation.host, allowing nested Typed/Closure SLJIT fast paths.
 		SwfSljitNative.rawInvokeBundle(bundle.sljitHandle, slot, ctx.tags, buf, buf, buf, 0, buf, buf, buf, ctx.callback);
 		ctx.plan = null;
-		#if avm2_jit_stats
 		plan.entries++;
-		#end
 		ctx.syncGas();
 		var trap = buf.getI32(8);
 		if (trap == 1 && !ctx.hostLimit)
 			frame.curPc = Std.int(buf.getF64(SwfMixedRegions.END_PC_SLOT << 3)) + buf.getI32(0);
 		ctx.hostLimit = false;
 		if (trap == RESUME_CALL) {
-			#if avm2_jit_stats plan.callResumes++; #end
+			plan.callResumes++;
 			vm.executeTapeWithTrap(frame, plan.method.body, frame.curPc);
 			return;
 		}
@@ -281,7 +275,7 @@ class SwfMixedJit {
 			ctx.error = null;
 			// Unwind inner direct frames once and resume at a matched handler if present.
 			var pc = vm.enterHandler(frame, plan.method.body, error);
-			#if avm2_jit_stats plan.handlerResumes++; #end
+			plan.handlerResumes++;
 			vm.executeTapeWithTrap(frame, plan.method.body, pc);
 			return;
 		}
@@ -379,10 +373,8 @@ class MixedInvocation {
 				vm.remaining -= hot.width;
 				frame.sp = stack + plan.heights[pc - 1];
 				if (hot.action != null) hot.action(vm, frame.sp);
-				#if avm2_jit_stats
 				plan.hotOps += hot.width;
 				if (hot.field != null) plan.fieldHits++;
-				#end
 				continue;
 			}
 			frame.curPc = pc;
@@ -403,9 +395,7 @@ class MixedInvocation {
 	}
 
 	public function host(_:Int, index:Int, value:Float, unused:Float):Float {
-		#if avm2_jit_stats
 		plan.callbacks++;
-		#end
 		var span = plan.spans[index];
 		var frame = vm.current;
 		var stack = frame.stackBase;
@@ -433,7 +423,7 @@ class MixedInvocation {
 					while (pc < span.end) {
 						if (pc == guardPc) {
 							var slot = stack + span.receiver;
-							#if avm2_jit_stats plan.callChecks++; #end
+							plan.callChecks++;
 							if (vm.vTags[slot] == V.TAG_OBJ && (Std.isOfType(vm.vObjs[slot], SwfAvm2Function)
 								|| Reflect.isFunction(vm.vObjs[slot]))) {
 								frame.curPc = pc;
@@ -454,7 +444,7 @@ class MixedInvocation {
 								vm.totalInstructionsExecuted++;
 								pc++;
 								stack++;
-								#if avm2_jit_stats plan.implicitCalls++; #end
+								plan.implicitCalls++;
 								if (cb != null) {
 									frame.sp = slot;
 									SwfMixedOps.callNative(vm, cb, slot+1, argc, slot);
@@ -475,10 +465,8 @@ class MixedInvocation {
 							vm.remaining -= hot.width;
 							frame.sp = stack + plan.heights[pc-1];
 							if (hot.action != null) hot.action(vm, frame.sp);
-							#if avm2_jit_stats
 							plan.hotOps += hot.width;
 							if (hot.field != null) plan.fieldHits++;
-							#end
 							continue;
 						}
 						frame.curPc = pc;
@@ -554,7 +542,6 @@ class MixedPlan {
 	public var entryScope:Bool = false;
 	public var branches:Int = 0;
 	public var guardedCalls:Int = 0;
-	#if avm2_jit_stats
 	public var entries:Int = 0;
 	public var callbacks:Int = 0;
 	public var castMisses:Int = 0;
@@ -565,7 +552,6 @@ class MixedPlan {
 	public var callChecks:Int = 0;
 	public var callResumes:Int = 0;
 	public var implicitCalls:Int = 0;
-	#end
 
 	public final initializer:Bool;
 	public var wholeCompiled:Null<swf.avm2.jit.SwfWholeJit.WholeMethodCompiled> = null;

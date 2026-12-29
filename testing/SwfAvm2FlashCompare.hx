@@ -1,7 +1,7 @@
 package;
 
 import sys.io.File;
-import display.backend.memory.MemoryDisplayBackend;
+import swf.SwfMemoryDisplayHost;
 import swf.SwfLoader;
 import swf.SwfMovieClipInstance;
 import swf.avm2.SwfAbcModule;
@@ -22,7 +22,7 @@ private class CompareSession {
 		activate();
 		var movie = SwfLoader.load(File.getBytes("testing/as3/FlashVmCompare.swf"));
 		module = SwfAbcModule.forMovie(movie);
-		var backend = new MemoryDisplayBackend();
+		var backend = new SwfMemoryDisplayHost();
 		root = new SwfMovieClipInstance(movie, backend);
 		sub = new SwfMovieClipInstance(movie, backend);
 		// A detached new MovieClip() in the projector reports currentFrame 0
@@ -66,8 +66,7 @@ private class CompareSession {
 		SwfAbcToHlJit.enableMixedJit = mode == "jit";
 	}
 
-	#if avm2_jit_stats
-	// Profile a single warm invocation in a separate build. Direct PIC calls
+	// Profile a single warm invocation with --stats. Direct PIC calls
 	// bypass the per-method counters and must be reported separately.
 	function counters():Array<Int> {
 		var typed = 0, mixed = 0, callbacks = 0;
@@ -86,35 +85,27 @@ private class CompareSession {
 		return [vm.arenaEntries, typed, vm.jitPicEntries, mixed, callbacks,
 			vm.mixedSparseClipSkips, vm.clipReadHits, vm.clipWriteHits, vm.clipDynamicWriteHits];
 	}
-	#end
 
-	public function run(name:String, n:Int, seed:Dynamic, sample:Int):Int {
+	public function run(name:String, n:Int, seed:Dynamic, sample:Int, stats:Bool):Int {
 		activate();
 		var obj = targets[name];
 		var method = obj.classInfo.methods[name];
 		var args:Array<Dynamic> = [n, seed];
 		var gas = vm.totalInstructionsExecuted;
-		#if avm2_jit_stats
-		var before = counters();
-		#else
+		var before = stats && sample == 7 ? counters() : null;
 		var start = haxe.Timer.stamp();
-		#end
 		var value:Int = vm.executeMethodInUnit(obj, method.unitIndex, method.methodIndex, args);
-		#if !avm2_jit_stats
 		var ms = (haxe.Timer.stamp() - start) * 1000;
-		#end
 		if (vm.errorCount != 0 || vm.warningCount != 0) throw 'Runtime diagnostics $name $mode';
-		#if avm2_jit_stats
-		if (sample == 7) {
+		if (before != null) {
 			var after = counters();
 			var deltas = [for (i in 0...after.length) after[i] - before[i]];
 			Sys.println([name, mode, Std.string(n), Std.string(value),
 				Std.string(vm.totalInstructionsExecuted - gas), deltas.join(",")].join(","));
+		} else if (!stats) {
+			Sys.println([name, mode, Std.string(n), Std.string(sample), Std.string(value),
+				Std.string(vm.totalInstructionsExecuted - gas), Std.string(ms)].join(","));
 		}
-		#else
-		Sys.println([name, mode, Std.string(n), Std.string(sample), Std.string(value),
-			Std.string(vm.totalInstructionsExecuted - gas), Std.string(ms)].join(","));
-		#end
 		return value;
 	}
 
@@ -130,15 +121,15 @@ class SwfAvm2FlashCompare {
 	static function main():Void {
 		var modes = ["tape", "typed", "jit"];
 		var sessions = [for (m in modes) new CompareSession(m)];
-		#if avm2_jit_stats
-		Sys.println("name,mode,n,checksum,instructions,arena,typed,pic,mixed,mixedCallbacks,sparseSkips,clipReads,clipWrites,clipDynWrites");
-		#else
-		Sys.println("name,mode,n,sample,checksum,instructions,ms");
-		#end
+		var stats = Sys.args().contains("--stats");
+		if (stats)
+			Sys.println("name,mode,n,checksum,instructions,arena,typed,pic,mixed,mixedCallbacks,sparseSkips,clipReads,clipWrites,clipDynWrites");
+		else
+			Sys.println("name,mode,n,sample,checksum,instructions,ms");
 		function check(name:String, n:Int, seed:Dynamic):Void {
 			var checksum:Null<Int> = null;
 			for (r in 0...8) for (k in 0...sessions.length) {
-				var result = sessions[(k + r) % sessions.length].run(name, n, seed, r);
+				var result = sessions[(k + r) % sessions.length].run(name, n, seed, r, stats);
 				if (checksum != null && checksum != result) throw 'Checksum mismatch $name $result vs $checksum';
 				checksum = result;
 			}

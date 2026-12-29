@@ -1,17 +1,11 @@
-﻿# HWA AVM2 Runtime
+# HWA AVM2 Runtime
 
-High-performance AVM2 and SWF runtime extracted from Here_We_Are.
+An embeddable AVM2 and SWF runtime extracted from Here_We_Are. The repository owns generic ActionScript and SWF behavior, full JIT execution, playerglobal-compatible state, VM snapshots, deterministic headless fallbacks, and runtime regressions.
 
-Current migration baseline includes the AVM2 interpreter/runtime, whole-method SLJIT JIT, generic SWF runtime types, whole-VM snapshot/restore, and focused regression/benchmark sources.
+Full JIT is enabled by default. Interpreter and JIT modes remain available as runtime controls for differential testing. JIT counter fields are always present and are not selected by build macros.
 
-The default runtime policy is full JIT. Diagnostic tests may still disable tiers at runtime for differential verification.
+Hosts provide concrete display, media, resource, font, video, and platform services as needed. BitmapData keeps CPU pixels in the runtime. The runtime can execute without a renderer or media device.
 
-## Migration boundary
+Here_We_Are retains GGPO, battle logic, game-specific rollback policy, hitbox extraction, local display integration, and the game-specific MovieClip bridge.
 
-This repository owns generic AVM2 and SWF behavior, VM snapshot/restore, JIT backends, ABC decoding/execution, playerglobal-style runtime APIs, and compatibility/performance tests.
-
-Here_We_Are remains responsible for battle logic, GGPO orchestration, game-specific rollback policy, and the bridge from MovieClip/display semantics to its concrete local display tree.
-
-## Status
-
-This repository starts from the 2026-12-29 Phase 3 baseline. The extraction is being completed incrementally while preserving behavior and benchmark reproducibility. The standalone Flash comparison HXML compiles and runs locally with the Windows SLJIT backend.
+Start with MIGRATION.md, docs/EXTRACTION_PLAN_20261229.md, and docs/HOST_CAPABILITIES.md. Local Flash 23/35 comparison measurements and raw evidence are in docs/evidence/flash-compare-20261229.

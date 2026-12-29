@@ -348,7 +348,6 @@ class SwfAvm2TimelineHost {
 			if (curPeer.clipUid > 0) {
 				vm.peersByClipUid.remove(curPeer.clipUid);
 				vm.clipsByUid.remove(curPeer.clipUid);
-				vm.cleanupDisposedPeerTokens(curPeer.clipUid);
 			}
 			vm.heapObjects.remove(curPeer.objId);
 			vm.hostRoots.remove(curPeer.objId);
@@ -616,7 +615,6 @@ class SwfAvm2TimelineHost {
 		if (peer.clipUid > 0) {
 			vm.peersByClipUid.remove(peer.clipUid);
 			vm.clipsByUid.remove(peer.clipUid);
-			vm.cleanupDisposedPeerTokens(peer.clipUid);
 		}
 		vm.heapObjects.remove(peer.objId);
 		vm.hostRoots.remove(peer.objId);
@@ -700,6 +698,11 @@ class SwfAvm2TimelineHost {
 		vm.onPeerCreated = null;
 		vm.onPeerDisposed = null;
 		vm.onTraceHostRoots = null;
+		vm.snapshotHost = null;
+		vm.onCaptureHostState = null;
+		vm.onRestoreHostState = null;
+		vm.onResolveMissingHostToken = null;
+		vm.onEncodeHostObject = null;
 		vm.frameScriptQueue = null;
 		vm.host = null;
 		vm.liveClips = 0;
@@ -920,9 +923,9 @@ class SwfAvm2TimelineHost {
 		}
 		var meta = vm.extractFontMeta(sym);
 		if (sym != null && sym.embeddedFontData != null) {
-			var fontBackend = vm.uiContext != null ? vm.uiContext.backend : display.Display.backend;
-			if (fontBackend != null)
-				fontBackend.registerEmbeddedFontBytes(sym.embeddedFontData, meta.fontName);
+			var fonts = vm.uiContext?.capabilities.fonts;
+			if (fonts != null && fonts.registerEmbeddedFont != null)
+				fonts.registerEmbeddedFont(sym.embeddedFontData, meta.fontName);
 		}
 		for (rf in vm.registeredFonts) {
 			if (rf.values.get("fontName") == meta.fontName && rf.values.get("fontStyle") == meta.fontStyle)

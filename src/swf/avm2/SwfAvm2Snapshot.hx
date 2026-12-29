@@ -1,6 +1,8 @@
 package swf.avm2;
 
 import display.Affine2D;
+import swf.avm2.SwfAvm2SnapshotHost.Avm2ResourceIdentity;
+import swf.avm2.SwfAvm2SnapshotHost.Avm2ResourceSnapshot;
 import swf.SwfMovieClipInstance;
 import display.filter.SwfFilterSpec;
 import display.filter.SwfFilterSpec.SwfFilterSpecOps;
@@ -109,6 +111,7 @@ typedef Avm2UiPeerSnap = {
 	final transformRec:Avm2SnapVal;
 	final colorTransformRec:Avm2SnapVal;
 	final listeners:Array<Avm2UiListenerSnap>;
+	@:optional final sound:Null<{url:String, volume:Float, origin:Int, pcm:Null<SwfAvm2Pcm>}>;
 	@:optional final bmd:Null<{w:Int, h:Int, transparent:Bool, rgba:Null<Bytes>}>;
 	@:optional final bmp:Null<{bmdObjId:Int, smoothing:Bool}>;
 	@:optional final timer:Null<{delay:Float, repeatCount:Int, currentCount:Int, running:Bool}>;
@@ -277,6 +280,7 @@ typedef Avm2VmSnapshot = {
 	@:optional final registeredFonts:Null<Array<Avm2SnapVal>>;
 	@:optional final hostTokenRecords:Null<Array<{token:String, entries:Array<{k:String, v:Avm2SnapVal}>}>>;
 	@:optional final hostState:Dynamic;
+	@:optional final hostResources:Null<Avm2ResourceSnapshot>;
 	@:optional final uiTimers:Null<{nextTimerId:Int, entries:Array<Avm2UiTimerSnap>}>;
 	final domainMemoryVal:Avm2SnapVal;
 	@:optional final classPrototypes:Null<Array<{className:String, entries:Array<{k:String, v:Avm2SnapVal}>}>>;
@@ -303,9 +307,53 @@ class SwfAvm2Snapshot {
 		return ctx.build();
 	}
 
+	static inline var RESOURCE_VERSION = 1;
+
+	static function checkIdentity(kind:String, key:String):Void {
+		if (kind == null || kind.length == 0 || key == null || key.length == 0)
+			throw "Empty snapshot resource identity";
+	}
+
+	@:access(swf.avm2.SwfAvm2Runtime)
+	static function captureResources(runtime:SwfAvm2Runtime):Null<Avm2ResourceSnapshot> {
+		if (runtime.snapshotHost == null) return null;
+		var entries:Array<Avm2ResourceIdentity> = [];
+		for (binding in runtime.snapshotHost.captureResources()) {
+			var owner = binding.owner;
+			if (owner == null || owner.disposed || runtime.heapObjects.get(owner.objId) != owner)
+				throw "Snapshot resource owner is not live in this VM";
+			checkIdentity(binding.kind, binding.key);
+			entries.push({ownerId: owner.objId, kind: binding.kind, key: binding.key});
+		}
+		entries.sort((a, b) -> {
+			if (a.ownerId != b.ownerId) return a.ownerId - b.ownerId;
+			if (a.kind != b.kind) return Reflect.compare(a.kind, b.kind);
+			return Reflect.compare(a.key, b.key);
+		});
+		return {version: RESOURCE_VERSION, entries: entries};
+	}
+
+	@:access(swf.avm2.SwfAvm2Runtime)
 	public static function restore(runtime:SwfAvm2Runtime, snap:Avm2VmSnapshot):Void {
+		var resources = snap.hostResources;
+		if (resources != null) {
+			// Reject unknown formats and dangling IDs before changing any live state.
+			if (resources.version != RESOURCE_VERSION || resources.entries == null)
+				throw "Unsupported snapshot resource schema";
+			var owners = [for (obj in snap.objects) obj.objId => true];
+			for (entry in resources.entries) {
+				if (!owners.exists(entry.ownerId)) throw "Unknown snapshot resource owner";
+				checkIdentity(entry.kind, entry.key);
+			}
+		}
+		if (runtime.uiContext != null)
+			runtime.uiContext.stopActiveChannels();
 		var ctx = new RestoreContext(runtime, snap);
 		ctx.apply();
+		if (resources != null && runtime.snapshotHost != null)
+			runtime.snapshotHost.restoreResources([for (entry in resources.entries) {
+				owner: runtime.heapObjects.get(entry.ownerId), kind: entry.kind, key: entry.key
+			}]);
 	}
 
 	public static function applyClipDisplaySnap(c:SwfMovieClipInstance, d:Avm2ClipDisplaySnap):Void {
@@ -553,6 +601,10 @@ private class CaptureContext {
 				transformRec: p.transformRec != null ? encode(p.transformRec) : SVNull,
 				colorTransformRec: p.colorTransformRec != null ? encode(p.colorTransformRec) : SVNull,
 				listeners: uListeners,
+				sound: p.kind == PK_SOUND || p.kind == PK_SOUND_CHANNEL ? {
+					url: p.soundUrl, volume: p.soundVolume, origin: p.originUnitIndex,
+					pcm: p.pcm == null ? null : p.pcm.copy()
+				} : null,
 				bmd: bmdSnap,
 				bmp: bmpSnap,
 				timer: timerSnap,
@@ -871,6 +923,7 @@ private class CaptureContext {
 				registeredFonts: fontSnaps,
 				hostTokenRecords: hostTokenSnaps,
 				hostState: hostStateSnap,
+				hostResources: SwfAvm2Snapshot.captureResources(runtime),
 				uiTimers: uiTimersSnap,
 				domainMemoryVal: domMemVal,
 				classPrototypes: protoSnaps
@@ -1336,6 +1389,12 @@ private class RestoreContext {
 				}
 			}
 
+			if (ups.sound != null) {
+				p.soundUrl = ups.sound.url;
+				p.soundVolume = ups.sound.volume;
+				p.originUnitIndex = ups.sound.origin;
+				p.pcm = ups.sound.pcm == null ? null : ups.sound.pcm.copy();
+			}
 			if (ups.bmd != null && pKind == PK_BITMAP_DATA) {
 				if (ups.bmd.rgba != null && ups.bmd.w > 0 && ups.bmd.h > 0) {
 					var bCopy = Bytes.alloc(ups.bmd.rgba.length);
@@ -1440,7 +1499,6 @@ private class RestoreContext {
 						if (deadUid > 0) {
 							runtime.peersByClipUid.remove(deadUid);
 							runtime.clipsByUid.remove(deadUid);
-							runtime.cleanupDisposedPeerTokens(deadUid);
 							if (runtime.onPeerDisposed != null)
 								runtime.onPeerDisposed(existing);
 						}

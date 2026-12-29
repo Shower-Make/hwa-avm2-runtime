@@ -1,7 +1,6 @@
 ﻿package swf;
 import display.Affine2D;
 import display.BlendMode;
-import display.FrameHitboxData;
 import display.MatrixOps;
 import format.swf.Data.BlendMode as SwfBlendMode;
 import haxe.ds.ObjectMap;
@@ -10,7 +9,7 @@ import swf.avm2.SwfAvm2Runtime;
 import swf.SwfGeometry;
 import tools.geom.Bounds;
 
-import display.IDisplayBackend;
+import swf.SwfDisplayHost.SwfTimelineDisplay;
 import display.IDisplayNode;
 import display.IDisplayObject;
 import display.ui.IDisplayText;
@@ -61,11 +60,10 @@ class SwfMovieClipInstance {
 	public var onSound:Null<SwfSoundEvent->Void>;
 	public var deferSound:Null<(Void->Void)->Void>;
 	public var scenePlacement:Null<Void->Affine2D>;
-	public var suppliesBodyOrigin:Bool = false;
+	public var originAlias:Null<String>;
 	var transferred:Map<Int, Int>;
 
-	final backend:IDisplayBackend;
-	final displayHost:Null<SwfDisplayHost>;
+	final backend:SwfTimelineDisplay;
 	final createLeaf:Null<SwfSymbol->IDisplayNode>;
 	final runtime:Null<ISwfTimelineRuntime>;
 	final frames:Array<SwfFrame>;
@@ -92,14 +90,13 @@ class SwfMovieClipInstance {
 	var scriptFilters:Null<Array<SwfFilterSpec>>;
 	var scriptFiltersSet = false;
 
-	public function new(movie:SwfMovie, backend:IDisplayBackend, ?createLeaf:SwfSymbol->IDisplayNode,
+	public function new(movie:SwfMovie, backend:SwfTimelineDisplay, ?createLeaf:SwfSymbol->IDisplayNode,
 			?framesOverride:Array<SwfFrame>, ?nodeOverride:IDisplayObject, ?ancestryOverride:Array<SwfSymbol>,
 			?runtime:ISwfTimelineRuntime, characterId:Int = 0, ?parentClip:SwfMovieClipInstance,
-			deferStartup:Bool = false, ?selfSymbolOverride:SwfSymbol, ?displayHost:SwfDisplayHost) {
+			deferStartup:Bool = false, ?selfSymbolOverride:SwfSymbol) {
 		this.movie = movie;
 		this.frames = framesOverride != null ? framesOverride : (movie == null ? [] : movie.frames);
 		this.backend = backend;
-		this.displayHost = displayHost;
 		this.createLeaf = createLeaf;
 		this.runtime = runtime;
 		this.runtimeRef = runtime;
@@ -114,7 +111,7 @@ class SwfMovieClipInstance {
 		}
 		this.children = childrenMapPool.length > 0 ? childrenMapPool.pop() : new Map();
 		this.node = nodeOverride == null
-			? (displayHost == null ? backend.createRoot() : displayHost.createRoot(null))
+			? (backend.createRoot())
 			: nodeOverride;
 		if (parentClip == null && !deferStartup) {
 			try start() catch (error:Dynamic) {
@@ -124,14 +121,13 @@ class SwfMovieClipInstance {
 		}
 	}
 
-	public static function fromSymbol(movie:SwfMovie, id:Int, backend:IDisplayBackend,
-			?createLeaf:SwfSymbol->IDisplayNode, ?runtime:ISwfTimelineRuntime, deferStartup:Bool = false,
-			?displayHost:SwfDisplayHost):SwfMovieClipInstance {
+	public static function fromSymbol(movie:SwfMovie, id:Int, backend:SwfTimelineDisplay,
+			?createLeaf:SwfSymbol->IDisplayNode, ?runtime:ISwfTimelineRuntime, deferStartup:Bool = false):SwfMovieClipInstance {
 		var resolved = resolveSymbol(movie, id);
 		if (resolved == null || !(resolved.symbol.definition.match(TClip(_, _, _)) || resolved.symbol.definition.match(TButton(_, _, _))))
 			throw 'SWF character $id is not a MovieClip or SimpleButton';
 		return new SwfMovieClipInstance(resolved.movie, backend, createLeaf, resolved.symbol.frames,
-			null, null, runtime, resolved.symbol.characterId, null, deferStartup, resolved.symbol, displayHost);
+			null, null, runtime, resolved.symbol.characterId, null, deferStartup, resolved.symbol);
 	}
 
 	function hasAncestorSymbol(sym:SwfSymbol):Bool {
@@ -242,7 +238,7 @@ class SwfMovieClipInstance {
 	public function sceneBounds(?childName:String):Null<Bounds> {
 		var matrix = sceneMatrix();
 		if (childName == null) return geometry(matrix);
-		if (childName == "body" && suppliesBodyOrigin && (_named == null || !_named.exists(childName))) {
+		if (childName == originAlias && (_named == null || !_named.exists(childName))) {
 			var origin = new Bounds();
 			origin.set(matrix.x, matrix.y, 0, 0);
 			return origin;
@@ -250,36 +246,16 @@ class SwfMovieClipInstance {
 		return namedGeometry(childName, matrix);
 	}
 
-	public function liveBoxes(matrix:Affine2D, ?bodyOrigin:Affine2D):FrameHitboxData {
-		var data = new FrameHitboxData();
-		var body = new Bounds();
-		var hurt = new Bounds();
-		if (frames.length > 0) for (placement in frames[currentFrame].placements) {
-			var name = placement.instanceName;
-			if (name == null) continue;
-			var lower = name.toLowerCase();
-			var attack = StringTools.endsWith(lower, "atm");
-			if (!attack && lower != "bdmn" && !StringTools.endsWith(lower, "mian")) continue;
-			var child = children.get(placement.depth);
-			if (child == null) continue;
-			var localMat = child.node.getLocalMatrix();
-			var m = localMat == null ? matrix : MatrixOps.multiply(localMat, matrix);
-			var b = child.clip != null ? child.clip.geometry(m) : SwfGeometry.symbolTransformedBounds(movie, placement.characterId, m);
-			if (b == null || b.isEmpty()) continue;
-			if (attack) data.hitBoxes.push({name:name.substr(0, name.length - 3), bounds:b});
-			else {
-				if (lower == "bdmn") SwfGeometry.unionInto(body, b);
-				SwfGeometry.unionInto(hurt, b);
-			}
-		}
-		if (body.isEmpty()) {
-			var originX = bodyOrigin == null ? 0 : bodyOrigin.x;
-			var originY = bodyOrigin == null ? 0 : bodyOrigin.y;
-			body.set(originX - 0.01, originY - 0.01, 0.02, 0.02);
-		}
-		data.bodyBox = body;
-		if (!hurt.isEmpty()) data.hurtBoxes.push(hurt);
-		return data;
+	/** Authoring order and live bounds are exposed separately so a host can filter placements first. */
+	public inline function currentPlacements():haxe.ds.ReadOnlyArray<swf.SwfModel.SwfPlacement>
+		return frames.length == 0 ? [] : frames[currentFrame].placements;
+
+	public function placementGeometry(depth:Int, matrix:Affine2D):Null<Bounds> {
+		var child = children.get(depth);
+		if (child == null) return null;
+		var local = child.node.getLocalMatrix();
+		var m = local == null ? matrix : MatrixOps.multiply(local, matrix);
+		return child.clip != null ? child.clip.geometry(m) : SwfGeometry.symbolTransformedBounds(movie, child.symbol.characterId, m);
 	}
 
 	public function namedGeometry(name:String, matrix:Affine2D):Null<Bounds> {
@@ -413,7 +389,7 @@ class SwfMovieClipInstance {
 	}
 
 	public function hasNamedDisplay(name:String):Bool
-		return (_named != null && _named.exists(name)) || (name == "body" && suppliesBodyOrigin);
+		return (_named != null && _named.exists(name)) || (originAlias != null && name == originAlias);
 
 	public function getNamedTransform(name:String):Null<Affine2D> {
 		if (_named == null) return null;
@@ -753,8 +729,8 @@ class SwfMovieClipInstance {
 		var editText:IDisplayText = null;
 		if (symbol.editText != null) {
 			var def = symbol.editText;
-			var container = displayHost == null ? backend.createRoot() : displayHost.createRoot(null);
-			editText = displayHost == null ? backend.createText(container) : displayHost.createText(container);
+			var container = backend.createRoot();
+			editText = backend.createText(container);
 			if (editText != null) {
 				editText.node.x = def.x;
 				editText.node.y = def.y;
@@ -771,15 +747,15 @@ class SwfMovieClipInstance {
 		} else {
 			switch (symbol.definition) {
 				case TClip(_, _, _), TButton(_, _, _):
-					var container = displayHost == null ? backend.createRoot() : displayHost.createRoot(null);
+					var container = backend.createRoot();
 					displayNode = container;
 					if (!hasAncestorSymbol(symbol)) {
 						nested = new SwfMovieClipInstance(symbolMovie, backend, createLeaf, symbol.frames,
-							container, null, runtime, symbol.characterId, this, false, symbol, displayHost);
+							container, null, runtime, symbol.characterId, this, false, symbol);
 					}
 				default:
 					displayNode = createLeaf == null ? null : createLeaf(symbol);
-					if (displayNode == null) displayNode = displayHost == null ? backend.createRoot() : displayHost.createRoot(null);
+					if (displayNode == null) displayNode = backend.createRoot();
 			}
 		}
 		return SwfTimelineChild.acquire(symbol, displayNode, nested, editText, instanceId);

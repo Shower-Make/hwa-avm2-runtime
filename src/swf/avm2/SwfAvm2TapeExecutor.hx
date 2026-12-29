@@ -840,7 +840,7 @@ class SwfAvm2TapeExecutor {
 											continue;
 										}
 										if (kFastG == SwfAvm2Runtime.IC_CLIP_PROP && icVtables[b] == gkG) {
-											#if avm2_jit_stats vm.clipReadHits++; #end
+											vm.clipReadHits++;
 											SwfAvm2DisplayOps.readClipPropToArena(vm, obj, icTargets[b], tIdx);
 											pc = next;
 											continue;
@@ -907,7 +907,7 @@ class SwfAvm2TapeExecutor {
 										}
 									}
 									if (kindB == SwfAvm2Runtime.IC_CLIP_PROP && obj.clip != null && icVtables[b] == vtId && icUnits[b] == shId && !obj.hasMapProps && !obj.hasInstanceAccessors && obj.nameSlots == null) {
-										#if avm2_jit_stats vm.clipReadHits++; #end
+										vm.clipReadHits++;
 										SwfAvm2DisplayOps.readClipPropToArena(vm, obj, icTargets[b], tIdx);
 										pc = next;
 										continue;
@@ -1204,14 +1204,14 @@ class SwfAvm2TapeExecutor {
 											continue;
 										}
 										if (kFastW == SwfAvm2Runtime.IC_CLIP_DYNAMIC_WRITE && (icVtables[b] == gkW || icVtables2[b] == gkW) && (vm.host == null || (obj.clip != vm.host.library && !vm.host.isWatchedSlotProperty(propName)))) {
-											#if avm2_jit_stats vm.clipDynamicWriteHits++; #end
+											vm.clipDynamicWriteHits++;
 											obj.setDynSlotUnboxed(icVtables[b] == gkW ? icTargets[b] : icTargets2[b], vTags[vIdx], vNums[vIdx], vObjs[vIdx]);
 											sp -= 2;
 											pc = next;
 											continue;
 										}
 										if (kFastW == SwfAvm2Runtime.IC_CLIP_PROP && icVtables[b] == gkW && SwfAvm2DisplayOps.tryWriteClipPropFromArena(vm, obj, icTargets[b], vIdx)) {
-											#if avm2_jit_stats vm.clipWriteHits++; #end
+											vm.clipWriteHits++;
 											if (vm.host != null && obj.clip == vm.host.library)
 												vm.host.propertySet(obj, propName, vm.boxAt(vIdx));
 											sp -= 2;
@@ -1316,7 +1316,7 @@ class SwfAvm2TapeExecutor {
 									}
 								if (icKinds[b] == SwfAvm2Runtime.IC_CLIP_PROP && obj.clip != null && icVtables[b] == vtIdW && !obj.hasInstanceAccessors && obj.nameSlots == null) {
 									if (SwfAvm2DisplayOps.tryWriteClipPropFromArena(vm, obj, icTargets[b], vIdx)) {
-										#if avm2_jit_stats vm.clipWriteHits++; #end
+										vm.clipWriteHits++;
 										if (vm.host != null && obj.clip == vm.host.library)
 											vm.host.propertySet(obj, propName, vm.boxAt(vIdx));
 										sp -= 2;
@@ -1662,7 +1662,7 @@ class SwfAvm2TapeExecutor {
 														argBase, -1, recvIdx, picFlags
 													);
 													if (rc >= 0) {
-														#if avm2_jit_stats vm.jitPicEntries++; #end
+														vm.jitPicEntries++;
 														gas = vm.jitVmState.getI32(0);
 														if (rc != 0) {
 															if ((rc & 4) != 0) {
@@ -1703,7 +1703,7 @@ class SwfAvm2TapeExecutor {
 											}
 										} else if (kFastC == SwfAvm2Runtime.IC_CLIP_CALL && icVtables[icSlot] == gkC) {
 											frame.sp = sp;
-											#if avm2_jit_stats vm.clipCallHits++; #end
+											vm.clipCallHits++;
 											SwfAvm2DisplayOps.execClipNativeCallFromArena(vm, obj, icTargets[icSlot], argBase, b, recvIdx, pushRes);
 											vTags = vm.vTags;
 											vNums = vm.vNums;
@@ -1898,7 +1898,7 @@ class SwfAvm2TapeExecutor {
 										var shC = obj.shape.shapeId;
 										if (icKinds[icSlot] == SwfAvm2Runtime.IC_CLIP_CALL && icVtables[icSlot] == vtC && icUnits[icSlot] == shC && !obj.hasInstanceAccessors && obj.nameSlots == null) {
 											frame.sp = sp;
-											#if avm2_jit_stats vm.clipCallHits++; #end
+											vm.clipCallHits++;
 											SwfAvm2DisplayOps.execClipNativeCallFromArena(vm, obj, icTargets[icSlot], argBase, b, recvIdx, pushRes);
 											vTags = vm.vTags;
 											vNums = vm.vNums;
@@ -2090,10 +2090,10 @@ class SwfAvm2TapeExecutor {
 											continue;
 										}
 									} else if (ic != null && recRecv.controllerHost != null) {
-										#if avm2_jit_stats vm.controllerProbes++; #end
+										vm.controllerProbes++;
 										var hasRecShadow = recRecv.hasRawValues() && recRecv.values.exists(propName);
 										if (icKinds[icSlot] == SwfAvm2Runtime.IC_REC_CTRL_CALL && icVtables[icSlot] == recRecv.recordIcId && !hasRecShadow) {
-											#if avm2_jit_stats vm.controllerHits++; #end
+											vm.controllerHits++;
 											var cArgsFast = vm.popBoxedArgs(argBase, b);
 											sp = recvIdx;
 											frame.sp = sp;
@@ -2275,7 +2275,7 @@ class SwfAvm2TapeExecutor {
 									continue;
 								}
 								if (kindL == SwfAvm2Runtime.IC_CLIP_PROP && icVtables[b] == gkL) {
-									#if avm2_jit_stats vm.clipReadHits++; #end
+									vm.clipReadHits++;
 									SwfAvm2DisplayOps.readClipPropToArena(vm, recv, icTargets[b], sp);
 									sp++;
 									pc = next;
@@ -2362,7 +2362,7 @@ class SwfAvm2TapeExecutor {
 								}
 							}
 							if (kindL == SwfAvm2Runtime.IC_CLIP_PROP && recv.clip != null && icVtables[b] == vtL && icUnits[b] == shL && !recv.hasMapProps && !recv.hasInstanceAccessors && recv.nameSlots == null) {
-								#if avm2_jit_stats vm.clipReadHits++; #end
+								vm.clipReadHits++;
 								SwfAvm2DisplayOps.readClipPropToArena(vm, recv, icTargets[b], sp);
 								sp++;
 								pc = next;
@@ -3424,7 +3424,7 @@ class SwfAvm2TapeExecutor {
 										if ((kSC == SwfAvm2Runtime.IC_DYN_SHAPE || kSC == SwfAvm2Runtime.IC_CLIP_DYNAMIC_WRITE)
 											&& (icVtables[icS] == gkSC || icVtables2[icS] == gkSC)
 											&& (objC.clip == null || vm.host == null || objC.clip != vm.host.library)) {
-											#if avm2_jit_stats if (kSC == SwfAvm2Runtime.IC_CLIP_DYNAMIC_WRITE) vm.clipDynamicWriteHits++; #end
+											if (kSC == SwfAvm2Runtime.IC_CLIP_DYNAMIC_WRITE) vm.clipDynamicWriteHits++;
 											objC.setDynSlotUnboxed(icVtables[icS] == gkSC ? icTargets[icS] : icTargets2[icS], isIntC ? SwfAvm2Value.TAG_INT : SwfAvm2Value.TAG_FLOAT, fValC, null);
 											gas -= 2;
 											pc = curPc + 3;
@@ -3433,7 +3433,7 @@ class SwfAvm2TapeExecutor {
 										if (kSC == SwfAvm2Runtime.IC_CLIP_PROP && icVtables[icS] == gkSC && !Math.isNaN(fValC)
 											&& icTargets[icS] != SwfAvm2DisplayOps.CPROP_VISIBLE
 											&& (vm.host == null || objC.clip != vm.host.library)) {
-											#if avm2_jit_stats vm.clipWriteHits++; #end
+											vm.clipWriteHits++;
 											objC.dirtyGen = ++vm.dirtyCounter;
 											var clpC = objC.clip;
 											switch (icTargets[icS]) {
@@ -3506,7 +3506,7 @@ class SwfAvm2TapeExecutor {
 										if ((kSL == SwfAvm2Runtime.IC_DYN_SHAPE || kSL == SwfAvm2Runtime.IC_CLIP_DYNAMIC_WRITE)
 											&& (icVtables[c] == gkSL || icVtables2[c] == gkSL)
 											&& (objSL.clip == null || vm.host == null || objSL.clip != vm.host.library)) {
-											#if avm2_jit_stats if (kSL == SwfAvm2Runtime.IC_CLIP_DYNAMIC_WRITE) vm.clipDynamicWriteHits++; #end
+											if (kSL == SwfAvm2Runtime.IC_CLIP_DYNAMIC_WRITE) vm.clipDynamicWriteHits++;
 											objSL.setDynSlotUnboxed(icVtables[c] == gkSL ? icTargets[c] : icTargets2[c], vTags[vIdxL], vNums[vIdxL], vObjs[vIdxL]);
 											gas -= 2;
 											pc = curPc + 3;
@@ -3515,7 +3515,7 @@ class SwfAvm2TapeExecutor {
 										if (kSL == SwfAvm2Runtime.IC_CLIP_PROP && icVtables[c] == gkSL
 											&& (vm.host == null || objSL.clip != vm.host.library)
 											&& SwfAvm2DisplayOps.tryWriteClipPropFromArena(vm, objSL, icTargets[c], vIdxL)) {
-											#if avm2_jit_stats vm.clipWriteHits++; #end
+											vm.clipWriteHits++;
 											gas -= 2;
 											pc = curPc + 3;
 											continue;
@@ -3584,7 +3584,7 @@ class SwfAvm2TapeExecutor {
 											vObjs[dIdxG] = dTagGG == SwfAvm2Value.TAG_OBJ ? objGG.dynObjs[dSidGG] : null;
 											hitGG = true;
 										} else if (kGG == SwfAvm2Runtime.IC_CLIP_PROP && icVtables[c] == gkGG) {
-											#if avm2_jit_stats vm.clipReadHits++; #end
+											vm.clipReadHits++;
 											SwfAvm2DisplayOps.readClipPropToArena(vm, objGG, icTargets[c], dIdxG);
 											hitGG = true;
 										} else if (kGG == SwfAvm2Runtime.IC_SLOT && icVtables[c] == gkGG) {
@@ -3859,7 +3859,7 @@ class SwfAvm2TapeExecutor {
 									var kR1 = icKinds[c];
 									if (kR1 == SwfAvm2Runtime.IC_CLIP_CALL && icVtables[c] == gkR1) {
 										frame.sp = sp;
-										#if avm2_jit_stats vm.clipCallHits++; #end
+										vm.clipCallHits++;
 										gas -= 2;
 										syncGasOut(curPc);
 										SwfAvm2DisplayOps.execClipNativeCallFromArena(vm, objR1, icTargets[c], regBase + rArg01, 1, sp, false);
@@ -3919,7 +3919,7 @@ class SwfAvm2TapeExecutor {
 												regBase + rArg01, -2, 0, (frameDepth & 0xFF) << 8
 											);
 											if (rc1 >= 0) {
-												#if avm2_jit_stats vm.jitPicEntries++; #end
+												vm.jitPicEntries++;
 												gas = vm.jitVmState.getI32(0);
 												if (rc1 != 0) {
 													if ((rc1 & 4) != 0) { hdr1.setI32(4, 0); objR1.dirtyGen = ++vm.dirtyCounter; }
@@ -3972,7 +3972,7 @@ class SwfAvm2TapeExecutor {
 											regBase + rArg02, regBase + rArg12, 0, (frameDepth & 0xFF) << 8
 										);
 										if (rc2 >= 0) {
-											#if avm2_jit_stats vm.jitPicEntries++; #end
+											vm.jitPicEntries++;
 											gas = vm.jitVmState.getI32(0);
 											if (rc2 != 0) {
 												if ((rc2 & 4) != 0) { hdr2.setI32(4, 0); objR2.dirtyGen = ++vm.dirtyCounter; }
@@ -4291,7 +4291,7 @@ class SwfAvm2TapeExecutor {
 												sArgA1, -2, 0, (frameDepth & 0xFF) << 8
 											);
 											if (rcA1 >= 0) {
-												#if avm2_jit_stats vm.jitPicEntries++; #end
+												vm.jitPicEntries++;
 												gas = vm.jitVmState.getI32(0);
 												if (rcA1 != 0) {
 													if ((rcA1 & 4) != 0) { hdrA1.setI32(4, 0); objCA1.dirtyGen = ++vm.dirtyCounter; }
@@ -4348,7 +4348,7 @@ class SwfAvm2TapeExecutor {
 												sArg0A2, sArg1A2, 0, (frameDepth & 0xFF) << 8
 											);
 											if (rcA2 >= 0) {
-												#if avm2_jit_stats vm.jitPicEntries++; #end
+												vm.jitPicEntries++;
 												gas = vm.jitVmState.getI32(0);
 												if (rcA2 != 0) {
 													if ((rcA2 & 4) != 0) { hdrA2.setI32(4, 0); objCA2.dirtyGen = ++vm.dirtyCounter; }

@@ -178,7 +178,7 @@ class SwfJitHost {
 	public static function runBound(vm:SwfAvm2Runtime, receiver:SwfAvm2Object, cls:AbcClassInfo, jid:Int, body:Avm2DecodedBody, depth:Int):Void {
 		var bundle = cls.jitModule;
 		if (tryRun(vm, receiver, cls, bundle, jid, vm.current.regBase + 1, depth)) {
-			#if avm2_jit_stats bundle.methods[jid].entries++; #end
+			bundle.methods[jid].entries++;
 		} else {
 			// Only pre-entry argument validation can return false.
 			vm.executeTape(vm.current, body, true);

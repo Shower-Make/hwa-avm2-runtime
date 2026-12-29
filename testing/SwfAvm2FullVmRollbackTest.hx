@@ -1,16 +1,7 @@
 ﻿package;
 
-import display.Display;
-import display.IAnimSpace;
-import display.IAnimateData;
-import display.backend.memory.MemoryDisplayBackend;
 import format.abc.Data;
-import game.battle.Battle;
-import game.battle.gameSp.Basegame;
-import game.battle.gameSp.fighter.FighterFactory;
-import game.battle.gameSp.mods.TargetMod;
 import haxe.Serializer;
-import haxe.Timer;
 import haxe.Unserializer;
 import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
@@ -33,27 +24,17 @@ import swf.avm2.SwfAvm2Vector;
 import swf.avm2.SwfAvm2Xml;
 import swf.avm2.SwfAvm2Xml.SwfAvm2XmlList;
 import swf.avm2.jit.SwfAbcToHlJit;
-import swf.bridge.BattleSwfHost;
-import swf.bridge.KonanPreviewHost;
-import swf.bridge.SwfFighterDisplay;
-import sys.FileSystem;
-import sys.io.File;
-import tools.ResourceFile;
-import tools.input.PlayerInputSet;
 
 /**
  * Exhaustive Whole-VM Rollback Coverage & Determinism Verification Suite:
  * 1. Tests simultaneous snapshot capture, haxe.Serializer round-trip, adversarial mutation,
  *    rollback restoration, and JIT/unboxed fast-path preservation across EVERY mutable state domain
  *    of SwfAvm2Runtime under both Interpreter ("off") and Whole-Method Native SLJIT ("mixed").
- * 2. Tests multi-checkpoint GGPO misprediction rollback + divergent branch + replay determinism
- *    on both real heavy-code fighters (鑹剧化鑾夊锛坅filido锛夆€斺€旀祦鍏?swf and 鏂板瀹垮偐.swf) under "off" and "mixed".
  */
 @:access(swf.avm2.SwfAvm2Runtime)
 @:access(swf.avm2.SwfAvm2Object)
 class SwfAvm2FullVmRollbackTest {
 	static var checks:Int = 0;
-	public static var activeSwfFile:String = "";
 
 	static function check(cond:Bool, label:String):Void {
 		if (!cond)
@@ -819,269 +800,14 @@ class SwfAvm2FullVmRollbackTest {
 		checkEq(replayStep1, expStep1, '[$mode] post-rollback stepWhole matches pre-mutation trajectory bit-for-bit');
 		var rClosure:SwfAvm2Function = cast rProbe.get("closureFn");
 		checkEq(rClosure.call([5]), expClosureNext, '[$mode] post-rollback Activation closure state matches bit-for-bit (112)');
-	}
-
-	static function computeDeepVmDigest(vm:SwfAvm2Runtime, disp:SwfFighterDisplay):Int {
-		var h:Int = 0x811C9DC5;
-		inline function mix(v:Int):Void {
-			h = (h ^ v) * 0x01000193;
-		}
-		mix(vm.logicalTick);
-		mix(vm.rngLow);
-		mix(vm.rngHigh);
-		mix(vm.liveClips);
-		mix(disp.targetClip != null ? disp.targetClip.currentFrame : -1);
-		if (disp.targetClip != null) {
-			mix(Std.int(disp.targetClip.node.x * 1000));
-			mix(Std.int(disp.targetClip.node.y * 1000));
-			mix(Std.int(disp.targetClip.node.scaleX * 1000));
-			mix(Std.int(disp.targetClip.node.alpha * 1000));
-		}
-		var ids:Array<Int> = [for (id in vm.heapObjects.keys()) id];
-		ids.sort((a, b) -> a - b);
-		mix(ids.length);
-		for (id in ids) {
-			var obj = vm.heapObjects.get(id);
-			if (obj == null || obj.disposed)
-				continue;
-			obj.syncJitDirty();
-			mix(id);
-			mix(obj.shape.shapeId);
-			mix(obj.shape.propCount);
-			for (di in 0...obj.shape.propCount) {
-				var dt = obj.dynTags[di];
-				mix(dt);
-				if (dt == SwfAvm2Value.TAG_INT || dt == SwfAvm2Value.TAG_BOOL || dt == SwfAvm2Value.TAG_FLOAT)
-					mix(Std.int(obj.dynNums[di] * 1000));
-			}
-			for (si in 0...obj.slotTags.length) {
-				var st = obj.slotTags[si];
-				if (st == SwfAvm2Value.TAG_UNSET)
-					continue;
-				mix(si);
-				mix(st);
-				if (st == SwfAvm2Value.TAG_INT || st == SwfAvm2Value.TAG_BOOL || st == SwfAvm2Value.TAG_FLOAT)
-					mix(Std.int(obj.slotNums[si] * 1000));
-			}
-		}
-		var kHost = Std.downcast(vm.host, KonanPreviewHost);
-		if (kHost != null) {
-			var fKeys = [for (k in kHost.fighter.keys()) k];
-			fKeys.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));
-			mix(fKeys.length);
-			for (fk in fKeys)
-				mix(fk.length);
-			var aKeys = [for (k in kHost.actions.keys()) k];
-			aKeys.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));
-			mix(aKeys.length);
-		}
-		return h;
-	}
-
-	static function runHeavyFighterRollbackCheck(swfFile:String, mode:String, checkpoints:Array<Int>):Array<Int> {
-		if (!FileSystem.exists(swfFile))
-			throw 'Missing heavy fighter SWF: $swfFile';
-		activeSwfFile = swfFile;
-		SwfAbcToHlJit.enableMixedJit = (mode == "mixed");
-		SwfAvm2Runtime.defaultJitEnabled = (mode != "off");
-
-		Display.backend = new RollbackAuditSwfBackend();
-		var opponent = FighterFactory.createFighterByPath("fighters/auditsample/config.json", 2, "dummy-p2", PlayerInputSet.defaultP2());
-		var battle:Battle = cast Type.createEmptyInstance(Battle);
-		battle.pendingFrameScripts = [];
-		battle.battleId = "rollback-audit-battle";
-		battle.rules = new game.battle.rules.BattleRules();
-		battle.pendingRemoves = [];
-		@:privateAccess battle.layers = Display.backend.createLayerRegistry(Display.backend.createRoot(), [
-			{id: game.battle.BattleLayers.ENTITY, parent: null, tags: [], name: "entity"},
-			{id: game.battle.BattleLayers.EFFECT_FRONT, parent: null, tags: [], name: "effect_front"},
-			{id: game.battle.BattleLayers.SCREEN_EFFECT, parent: null, tags: [], name: "screen_effect"},
-			{id: game.battle.BattleLayers.SHINE, parent: null, tags: [], name: "shine"}
-		]);
-		battle.entities = [opponent];
-		@:privateAccess battle.teams = new Map();
-		opponent.battle = battle;
-
-		var fighter = FighterFactory.createFighterByPath("fighters/auditsample/config.json", 1, "p1-heavy", PlayerInputSet.defaultP1());
-		fighter.battle = battle;
-		battle.entities = [fighter, opponent];
-		fighter.display.addTo(battle.entityLayer);
-		@:privateAccess battle.rebuildTeams();
-		fighter.getMod(TargetMod)?.lock(opponent.uid);
-		opponent.getMod(TargetMod)?.lock(fighter.uid);
-
-		var disp = Std.downcast(fighter.display.displayObject, SwfFighterDisplay);
-		var vm = Std.downcast(disp?.runtime, SwfAvm2Runtime);
-		var bHost = Std.downcast(vm?.host, BattleSwfHost);
-		check(disp != null && vm != null && disp.targetClip != null && bHost != null, '[$swfFile][$mode] initialized fighter VM');
-
-		var digestsOut:Array<Int> = [];
-		var curFrame = 0;
-		var specWindow = 20;
-
-		for (cp in checkpoints) {
-			while (curFrame < cp) {
-				if (@:privateAccess disp.targetClip.disposed)
-					disp.setFighterMc(disp.rootClip.getNamedClip("mc") ?? disp.rootClip);
-				disp.advanceLogicalFrame(curFrame, 1.0);
-				@:privateAccess battle.flushFrameScripts();
-				curFrame++;
-			}
-
-			// Save full fighter EntitySnapshot (including SwfAvm2Snapshot!) AND verify haxe.Serializer safety!
-			var savedState = fighter.saveState();
-			var ser = new Serializer();
-			ser.useCache = true;
-			ser.serialize(savedState);
-			check(ser.toString().length > 100, '[$swfFile][$mode] cp=$cp EntitySnapshot haxe.Serializer clean');
-
-			var baseDigest = computeDeepVmDigest(vm, disp);
-			var expFrames:Array<Int> = [];
-			var expOps:Array<Int> = [];
-			var expRands:Array<Float> = [];
-			var expDigests:Array<Int> = [];
-
-			// 1. Run 20 speculative frames and record full VM trajectory
-			for (s in 0...specWindow) {
-				if (@:privateAccess disp.targetClip.disposed)
-					disp.setFighterMc(disp.rootClip.getNamedClip("mc") ?? disp.rootClip);
-				var ops0 = vm.totalInstructionsExecuted;
-				disp.advanceLogicalFrame(cp + s, 1.0);
-				@:privateAccess battle.flushFrameScripts();
-				expFrames.push(disp.targetClip.currentFrame);
-				expOps.push(vm.totalInstructionsExecuted - ops0);
-				expRands.push(vm.nextRandom());
-				expDigests.push(computeDeepVmDigest(vm, disp));
-			}
-
-			// 2. Roll back #1 -> run a divergent mutated branch (mutating actor, host.fighter, host.actions, filters, PRNG!)
-			fighter.restoreState(savedState);
-			checkEq(computeDeepVmDigest(vm, disp), baseDigest, '[$swfFile][$mode] cp=$cp rollback #1 exact base digest');
-			var actorPeer = vm.objectFor(disp.targetClip);
-			if (actorPeer != null) {
-				actorPeer.set("__divergentSpecBranch", {combo: 999, list: [1, 2, 3]});
-				var glow = vm.constructNative("flash.filters.GlowFilter", [0x00FF88, 1.0, 6.0, 6.0, 2.0, 1, false, false]);
-				actorPeer.set("filters", [glow]);
-			}
-			bHost.fighter.set("__divergentHostProp", actorPeer);
-			bHost.actions.set("__divergentAction", ["dmg" => 9999]);
-			bHost.fighterController.values.set("__divergentCtrlProp", "polluted");
-			for (dStep in 0...8) {
-				if (@:privateAccess disp.targetClip.disposed)
-					disp.setFighterMc(disp.rootClip.getNamedClip("mc") ?? disp.rootClip);
-				disp.advanceLogicalFrame(cp + 100 + dStep, 1.0);
-				@:privateAccess battle.flushFrameScripts();
-				vm.nextRandom();
-				vm.nextRandom();
-			}
-
-			// 3. Roll back #2 -> verify all divergent mutations vanished & replay 20 frames bit-for-bit!
-			fighter.restoreState(savedState);
-			check(!bHost.fighter.exists("__divergentHostProp"), '[$swfFile][$mode] cp=$cp rolled back host.fighter mutation');
-			check(!bHost.actions.exists("__divergentAction"), '[$swfFile][$mode] cp=$cp rolled back host.actions mutation');
-			check(!bHost.fighterController.values.exists("__divergentCtrlProp"),
-				'[$swfFile][$mode] cp=$cp rolled back $$fighter_ctrler dynamic mutation');
-			var restoredActorPeer = vm.objectFor(disp.targetClip);
-			if (restoredActorPeer != null)
-				check(!restoredActorPeer.hasDynProp("__divergentSpecBranch"), '[$swfFile][$mode] cp=$cp rolled back actor dynamic record');
-			checkEq(computeDeepVmDigest(vm, disp), baseDigest, '[$swfFile][$mode] cp=$cp rollback #2 exact base digest');
-
-			for (s in 0...specWindow) {
-				if (@:privateAccess disp.targetClip.disposed)
-					disp.setFighterMc(disp.rootClip.getNamedClip("mc") ?? disp.rootClip);
-				var ops0 = vm.totalInstructionsExecuted;
-				disp.advanceLogicalFrame(cp + s, 1.0);
-				@:privateAccess battle.flushFrameScripts();
-				var curF = disp.targetClip.currentFrame;
-				var curOps = vm.totalInstructionsExecuted - ops0;
-				var curRand = vm.nextRandom();
-				var curDig = computeDeepVmDigest(vm, disp);
-				checkEq(curF, expFrames[s], '[$swfFile][$mode] cp=$cp step=$s exact replay frame');
-				checkEq(curOps, expOps[s], '[$swfFile][$mode] cp=$cp step=$s exact replay gas ops');
-				checkEq(curRand, expRands[s], '[$swfFile][$mode] cp=$cp step=$s bit-exact replay PRNG');
-				checkEq(curDig, expDigests[s], '[$swfFile][$mode] cp=$cp step=$s bit-exact deep VM heap digest');
-				digestsOut.push(curDig);
-			}
-			if (mode == "mixed" && cp == checkpoints[checkpoints.length - 1]) {
-				var benchIters = 50;
-				var vSnap = vm.captureSnapshot();
-				var tCap = Timer.stamp();
-				for (_ in 0...benchIters) vSnap = vm.captureSnapshot();
-				var capUs = ((Timer.stamp() - tCap) * 1e6) / benchIters;
-				var tRes = Timer.stamp();
-				for (_ in 0...benchIters) vm.restoreSnapshot(vSnap);
-				var resUs = ((Timer.stamp() - tRes) * 1e6) / benchIters;
-				Sys.println('[SnapBench] $swfFile @frame=${cp + specWindow} (objs=${vSnap.objects.length}, recs=${vSnap.records.length}, arrs=${vSnap.arrays.length}): capture=${Math.round(capUs * 10) / 10} us, restore=${Math.round(resUs * 10) / 10} us');
-			}
-			curFrame = cp + specWindow;
-		}
-		Sys.println('[PASS] Heavy Fighter Rollback [$swfFile | mode=$mode]: ${checkpoints.length} checkpoints x 20 frames (double-rollback + divergent mutation) 100% bit-exact!');
-		return digestsOut;
+		vm.dispose();
 	}
 
 	public static function main():Void {
-		var t0 = Timer.stamp();
-		Sys.println("================================================================================");
-		Sys.println(" Here_We_Are Whole-VM Rollback Coverage & Heavy-Fighter Determinism Suite");
-		Sys.println("================================================================================");
-
-		runEveryVmDomainRollbackSuite("off");
-		Sys.println('[PASS] Part 1A (Interpreter "off"): every AVM2 data type, peer, DOM, & fast-path survived rollback!');
-
-		runEveryVmDomainRollbackSuite("mixed");
-		Sys.println('[PASS] Part 1B (Whole-Method Native SLJIT "mixed"): every AVM2 data type, peer, jitHdr, & unboxed fast-path survived rollback!');
-
-		var afilidoPath = "swf/heavycode/鑹剧化鑾夊锛坅filido锛夆€斺€旀祦鍏?swf";
-		var sukunaPath = "swf/heavycode/鏂板瀹垮偐.swf";
-
-		var afOff = runHeavyFighterRollbackCheck(afilidoPath, "off", [10, 350, 870]);
-		var afMix = runHeavyFighterRollbackCheck(afilidoPath, "mixed", [10, 350, 870]);
-		checkEq(afOff.length, afMix.length, "Afilido off vs mixed digest count");
-		for (i in 0...afOff.length)
-			checkEq(afMix[i], afOff[i], 'Afilido off vs mixed post-rollback deep VM digest #$i');
-		Sys.println('[PASS] Afilido cross-engine parity: Interpreter ("off") == Whole-Method SLJIT ("mixed") across all 60 replayed frames!');
-
-		var skOff = runHeavyFighterRollbackCheck(sukunaPath, "off", [15, 420, 1200]);
-		var skMix = runHeavyFighterRollbackCheck(sukunaPath, "mixed", [15, 420, 1200]);
-		checkEq(skOff.length, skMix.length, "Sukuna off vs mixed digest count");
-		for (i in 0...skOff.length)
-			checkEq(skMix[i], skOff[i], 'Sukuna off vs mixed post-rollback deep VM digest #$i');
-		Sys.println('[PASS] Sukuna cross-engine parity: Interpreter ("off") == Whole-Method SLJIT ("mixed") across all 60 replayed frames!');
-
-		var elapsedMs = Math.round((Timer.stamp() - t0) * 100000.0) / 100.0;
-		Sys.println('================================================================================');
-		Sys.println(' ALL $checks WHOLE-VM ROLLBACK & CROSS-ENGINE PARITY CHECKS PASSED in $elapsedMs ms!');
-		Sys.println('================================================================================');
+		for (mode in ["off", "mixed"]) {
+			runEveryVmDomainRollbackSuite(mode);
+			Sys.println('[PASS] Whole-VM snapshot, serialization and replay ($mode)');
+		}
+		Sys.println('[PASS] $checks whole-VM rollback checks');
 	}
 }
-
-private class RollbackAuditSwfBackend extends MemoryDisplayBackend {
-	public function new() {
-		super();
-	}
-
-	override public function createSpace(configPath:String):IAnimSpace {
-		return new RollbackAuditSwfSpace();
-	}
-}
-
-private class RollbackAuditSwfSpace implements IAnimSpace {
-	public function new() {}
-	public function initAnimPath(jsonPath:String):Void {}
-	public function getAnim(symbolName:String):IAnimateData return null;
-
-	public function existsFile(path:String):Bool
-		return path == "swf/auditsample.swf" || (StringTools.startsWith(path, "swf/") && FileSystem.exists(path));
-
-	public function loadText(path:String):String
-		return null;
-
-	public function loadBytes(path:String):Bytes
-		return path == "swf/auditsample.swf" ? File.getBytes(SwfAvm2FullVmRollbackTest.activeSwfFile) : (existsFile(path) ? File.getBytes(path) : null);
-
-	public function listFiles(path:String):Array<ResourceFile>
-		return [];
-
-	public function clear():Void {}
-}
-

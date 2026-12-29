@@ -666,6 +666,9 @@ typedef AbcScriptDef = {
  * Decodes bytecode into flat 32-bit integer instruction tapes and unboxed VTable layouts.
  */
 class SwfAbcModule {
+	/** Set before compiling a shared module. Use a static predicate to avoid retaining a VM. */
+	public var deferDisplayMember:Null<String->Bool>;
+
 	static final cache:ObjectMap<SwfMovie, SwfAbcModule> = new ObjectMap();
 
 	/** Fits `< 0x3FFF` (packed 14-bit `SwfAvm2Object.icGuardKey`) and `< 16384` (`MAX_VTABLES` in `avm2_sljit.c`). */

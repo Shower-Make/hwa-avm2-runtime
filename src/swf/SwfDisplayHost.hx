@@ -9,11 +9,16 @@ import display.drawable.IImage;
 import display.ui.IDisplayText;
 import haxe.io.Bytes;
 
-/** Display operations required by generic SWF timeline and visual asset code. */
+/** Minimal display surface used by timelines and mask groups. */
+typedef SwfTimelineDisplay = {
+	function createRoot(?parent:IDisplayObject):IDisplayObject;
+	function createText(?parent:IDisplayObject):IDisplayText;
+};
+
+/** Rendering and upload operations for a UI context. */
 typedef SwfDisplayHost = {
-	function createRoot(parent:Null<IDisplayObject>):IDisplayObject;
+	> SwfTimelineDisplay,
 	function createImage(tile:Null<IDisplayTile>, parent:Null<IDisplayObject>):IImage;
-	function createText(parent:Null<IDisplayObject>):IDisplayText;
 	function createRgba(width:Int, height:Int, bytes:Bytes, x:Float, y:Float, displayWidth:Null<Float>, displayHeight:Null<Float>):IDisplayTile;
 	function disposeTile(tile:IDisplayTile):Void;
 	function decodeImage(bytes:Bytes):Null<RasterImage>;

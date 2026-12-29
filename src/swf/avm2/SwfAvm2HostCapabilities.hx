@@ -1,10 +1,6 @@
 package swf.avm2;
 
-import display.IDisplayBackend;
-import display.IDisplayTile;
-import display.IDisplayTileFactory;
 import haxe.io.Bytes;
-import swf.SwfDisplayHostAdapter;
 import swf.SwfDisplayHost;
 
 /** Resource operations supplied by an AVM2 host. */
@@ -32,6 +28,7 @@ typedef SwfAvm2MediaHost = {
 /** Optional font lookup supplied by a platform host. */
 typedef SwfAvm2FontHost = {
 	function hasDeviceFont(name:String, style:String):Bool;
+	@:optional function registerEmbeddedFont(bytes:Bytes, name:String):Bool;
 };
 
 /** Optional video attachment supplied by a platform host. */
@@ -63,14 +60,8 @@ class SwfAvm2HostCapabilities {
 		this.video = video;
 	}
 
-	/** Adapter used while existing hosts still expose the legacy display contracts directly. */
-	public static function legacyDisplay(backend:IDisplayBackend, tileFactory:IDisplayTileFactory):SwfDisplayHost {
-		return SwfDisplayHostAdapter.fromLegacy(backend, tileFactory);
-	}
-
-	public static function fallback(?readBytes:String->Null<Bytes>, ?backend:IDisplayBackend,
-			?tileFactory:IDisplayTileFactory):SwfAvm2HostCapabilities {
-		var result = new SwfAvm2HostCapabilities({
+	public static function fallback(?readBytes:String->Null<Bytes>):SwfAvm2HostCapabilities {
+		return new SwfAvm2HostCapabilities({
 			normalizePath: raw -> SwfAvm2ResourcePaths.normalize(raw),
 			readBytes: path -> readBytes == null ? null : readBytes(path),
 			readText: path -> {
@@ -128,9 +119,7 @@ class SwfAvm2HostCapabilities {
 			writeTextAtomic: (path, text) -> writeTextAtomic(path, text),
 			savesDirectory: () -> "saves"
 		});
-		if (backend != null && tileFactory != null)
-			result.display = legacyDisplay(backend, tileFactory);
-		return result;
+
 	}
 
 	static function writeTextAtomic(path:String, text:String):Bool {

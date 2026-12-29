@@ -516,9 +516,7 @@ class SwfAvm2RecordEscapePoolTest {
 			checkEq(r3, exp3, "Bench 10k Tier3 Escaping checksum");
 		}
 		checkEq(sMix.vm.errors.length, errBeforeBench, "Zero runtime/gas errors during 10k bench");
-		#if avm2_jit_stats
 		if (mj != null) for (p in mj.plans) Sys.println("  STATS " + p.method.name + " entries=" + p.entries + " callbacks=" + p.callbacks + " fieldHits=" + p.fieldHits);
-		#end
 		Sys.println('[Bench 10k iters] Tier1 (3-Rec Nested PEA):     jit=${Math.round(median(t1Samples) * 1000) / 1000} ms  (tape=${Math.round(off1Ms * 1000) / 1000} ms)');
 		Sys.println('[Bench 10k iters] Tier2 (Scoped Pool Phi-IC):   jit=${Math.round(median(t2PhiSamples) * 1000) / 1000} ms  (tape=${Math.round(off2pMs * 1000) / 1000} ms)');
 		Sys.println('[Bench 10k iters] Tier2 (Scoped Pool tbl[key]): jit=${Math.round(median(t2DynSamples) * 1000) / 1000} ms  (tape=${Math.round(off2dMs * 1000) / 1000} ms)');

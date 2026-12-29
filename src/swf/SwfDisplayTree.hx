@@ -1,6 +1,6 @@
 package swf;
 
-import display.IDisplayBackend;
+import swf.SwfDisplayHost.SwfTimelineDisplay;
 import display.IDisplayNode;
 import display.IDisplayObject;
 import swf.SwfModel.SwfFrame;
@@ -9,14 +9,14 @@ import swf.SwfModel.SwfSymbol;
 
 /** Builds a first-frame snapshot into project-owned display nodes. */
 class SwfDisplayTree {
-	public static function buildRoot(movie:SwfMovie, backend:IDisplayBackend,
+	public static function buildRoot(movie:SwfMovie, backend:SwfTimelineDisplay,
 			?createLeaf:SwfSymbol->IDisplayNode):IDisplayObject {
 		var root = backend.createRoot();
 		attachFrame(movie, movie.frames.length == 0 ? null : movie.frames[0], root, backend, createLeaf, []);
 		return root;
 	}
 
-	public static function buildFrame(movie:SwfMovie, frameIndex:Int, backend:IDisplayBackend,
+	public static function buildFrame(movie:SwfMovie, frameIndex:Int, backend:SwfTimelineDisplay,
 			?createLeaf:SwfSymbol->IDisplayNode):IDisplayObject {
 		var root = backend.createRoot();
 		var frame = frameIndex < 0 || frameIndex >= movie.frames.length ? null : movie.frames[frameIndex];
@@ -25,7 +25,7 @@ class SwfDisplayTree {
 	}
 
 	static function attachFrame(movie:SwfMovie, frame:Null<SwfFrame>, parent:IDisplayObject,
-			backend:IDisplayBackend, createLeaf:Null<SwfSymbol->IDisplayNode>, ancestry:Array<SwfSymbol>):Void {
+			backend:SwfTimelineDisplay, createLeaf:Null<SwfSymbol->IDisplayNode>, ancestry:Array<SwfSymbol>):Void {
 		if (frame == null) return;
 		var masks = new SwfMaskStack(parent, backend);
 		masks.begin();

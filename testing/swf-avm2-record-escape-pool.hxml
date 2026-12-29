@@ -1,0 +1,6 @@
+-cp src
+-cp testing
+-lib format
+-D analyzer-optimize
+-main SwfAvm2RecordEscapePoolTest
+-hl testing/swf-avm2-record-escape-pool.hl

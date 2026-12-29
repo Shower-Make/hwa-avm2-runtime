@@ -3,9 +3,7 @@ import display.Affine2D;
 
 import display.IDisplayNode;
 import display.IDisplayMeshBackend.MeshBatch;
-import display.IDisplayBackend;
 import display.IDisplayTile;
-import display.IDisplayTileFactory;
 import haxe.ds.ObjectMap;
 import swf.SwfBitmapDecoder.SwfBitmapData;
 import swf.SwfModel.SwfMovie;
@@ -18,9 +16,7 @@ import swf.SwfGeometry;
 class SwfVisualAssets {
 	static inline var TWIPS = 20.0;
 	static inline var MAX_RASTER_SCALE = 4.0;
-	static inline var BISHA_PORTRAIT_MIN_W = 508.0;
-	static inline var BISHA_PORTRAIT_MIN_H = 360.0;
-	static inline var MAX_PREWARM_LINKAGE_SHAPES = 16;
+
 
 	static final movieLeases:ObjectMap<SwfMovie, Int> = new ObjectMap();
 
@@ -57,22 +53,9 @@ class SwfVisualAssets {
 	var disposeRequested = false;
 	var displayLeases = 0;
 
-	public function new(movie:SwfMovie, hostOrBackend:Dynamic, ?legacyUploader:IDisplayTileFactory, rootSymbolId:Int = 0) {
-		if (Std.isOfType(hostOrBackend, IDisplayBackend)) {
-			var legacyBackend:IDisplayBackend = cast hostOrBackend;
-			var uploader = legacyUploader == null ? legacyBackend.createTileFactory() : legacyUploader;
-			if (uploader == null) throw "SWF display backend did not provide a tile factory";
-			this.host = SwfDisplayHostAdapter.fromLegacy(legacyBackend, uploader);
-		} else {
-			this.host = cast hostOrBackend;
-		}
+	public function new(movie:SwfMovie, host:SwfDisplayHost, rootSymbolId:Int = 0) {
+		this.host = host;
 		index(movie, new ObjectMap<SwfMovie, Bool>());
-		if (rootSymbolId == 0 && movie != null && movie.exportedSymbols.exists("main_mc"))
-			rootSymbolId = movie.exportedSymbols.get("main_mc");
-		if (rootSymbolId == 0 && movie != null) for (id in movie.classSymbols.keys()) {
-			var className = movie.classSymbols.get(id);
-			if (className != null && className.toLowerCase().indexOf("main_mc") >= 0) { rootSymbolId = id; break; }
-		}
 		if (movie != null && rootSymbolId != 0)
 			sampleTimeline(movie, rootSymbolId, identity(), new ObjectMap<SwfSymbol, Bool>(), 0);
 		else if (movie != null)
@@ -140,7 +123,7 @@ class SwfVisualAssets {
 	}
 
 	/** Bake the complete visual library before the first frame is displayed, then release CPU RGBA staging buffers. */
-	public function preloadAll():Void {
+	public function preloadAll(?linkage:{minWidth:Float, minHeight:Float, maxShapes:Int}):Void {
 		ensureAlive();
 		bulkPreloading = true;
 		try {
@@ -149,7 +132,7 @@ class SwfVisualAssets {
 				default:
 			}
 			for (symbol in indexedSymbols) prepareShape(symbol);
-			prewarmLinkagePortraits();
+			if (linkage != null) prewarmLinkageShapes(linkage.minWidth, linkage.minHeight, linkage.maxShapes);
 		} catch (e:Dynamic) {
 			bulkPreloading = false;
 			bitmaps.clear();
@@ -159,7 +142,7 @@ class SwfVisualAssets {
 		bitmaps.clear();
 	}
 
-	function prewarmLinkagePortraits():Void {
+	function prewarmLinkageShapes(minWidth:Float, minHeight:Float, maxShapes:Int):Void {
 		var candidates:Array<SwfSymbol> = [];
 		var seen = new ObjectMap<SwfSymbol, Bool>();
 		for (m in indexedMovies) {
@@ -178,9 +161,9 @@ class SwfVisualAssets {
 				}
 			}
 		}
-		if (candidates.length <= MAX_PREWARM_LINKAGE_SHAPES) {
+		if (candidates.length <= maxShapes) {
 			for (sym in candidates)
-				tileForAtMinSize(sym, BISHA_PORTRAIT_MIN_W, BISHA_PORTRAIT_MIN_H);
+				tileForAtMinSize(sym, minWidth, minHeight);
 		}
 	}
 

@@ -23,7 +23,6 @@ class SwfAvm2JitCoverageTest {
 			scan(args[0], args[1]);
 			return;
 		}
-		#if avm2_jit_stats
 		SwfAbcToHlJit.enableMixedJit = false;
 		var off = exercise(false);
 		var typed = exercise(true);
@@ -35,12 +34,8 @@ class SwfAvm2JitCoverageTest {
 		if (off != on || off != typed || off != bridge)
 			throw 'Differential mismatch \n$off\n$typed\n$bridge\n$on';
 		Sys.println('[PASS] interpreter and SLJIT results agree');
-		#else
-		throw "Exercise mode requires -D avm2_jit_stats";
-		#end
 	}
 
-	#if avm2_jit_stats
 	static function exercise(enabled:Bool):String {
 		var movie = SwfLoader.load(File.getBytes("testing/as3/JitCoverageProbe.swf"));
 		var module = SwfAbcModule.forMovie(movie);
@@ -259,7 +254,6 @@ class SwfAvm2JitCoverageTest {
 			throw "JIT resources retained";
 		return results.join(";");
 	}
-	#end
 
 	static function scan(path:String, prefix:String):Void {
 		scanModule(SwfAbcModule.forMovie(SwfLoader.load(File.getBytes(path))), prefix);
@@ -280,18 +274,14 @@ class SwfAvm2JitCoverageTest {
 		var auxBytes = 0;
 		var auxBundles = 0;
 		var instanceBytes = 0;
-		#if avm2_jit_stats
 		SwfMixedJit.onReject = (body, reason) -> mixedReasons[body.globalBodyId] = reason;
 		SwfAbcToHlJit.onCandidate = (body, stage, op) -> {
 			if (!reasons.exists(body.globalBodyId))
 				reasons[body.globalBodyId] = op < 0 ? stage : 'opcode_$op';
 		};
-		#end
 		module.prewarmAll(true);
-		#if avm2_jit_stats
 		SwfMixedJit.onReject = null;
 		SwfAbcToHlJit.onCandidate = null;
-		#end
 		for (group in module.classesByUnit) for (cls in group) {
 			if (cls.isInterface) continue;
 			for (traits in [cls.getters, cls.setters, cls.staticGetters, cls.staticSetters]) for (trait in traits) {

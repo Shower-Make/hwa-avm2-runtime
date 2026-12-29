@@ -260,9 +260,7 @@ class SwfRegMethod {
 	public var usesObjRegs:Bool = false;
 	public var isStaticEntry:Bool = false;
 	public var canBindObjectHost:Bool = false;
-	#if avm2_jit_stats
 	public var entries:Int = 0;
-	#end
 
 	public function new(name:String, methodIndex:Int, body:Avm2DecodedBody, paramKinds:Array<Int>, retKind:Int, retTag:Int,
 			isSyntheticSuper:Bool = false, ?paramExpectedVtables:Array<Int>, ?paramStaticMarks:Array<Int>, retObjMark:Int = 0) {
@@ -485,21 +483,16 @@ class SwfAbcToHlJit {
 
 	public static var enableNativeHlJit:Bool = true;
 	public static var enableSljit:Bool = true;
-	/** Set before compilation. The desktop HashLink build enables this in compile.hxml. */
 	/**
 	 * The complete JIT is part of the runtime contract.  Build files no longer
 	 * select this capability with a compile-time define.  Tests may still
 	 * change the value at runtime when they need an interpreter differential.
 	 */
 	public static var enableMixedJit:Bool = true;
-	#if avm2_jit_stats
 	public static var onCandidate:Null<(Avm2DecodedBody, String, Int) -> Void>;
-	#end
 	static inline function report(body:Avm2DecodedBody, stage:String, op:Int = -1):Void {
-		#if avm2_jit_stats
 		if (onCandidate != null)
 			onCandidate(body, stage, op);
-		#end
 	}
 	public static var nativeJitModulesLoaded:Int = 0;
 	public static var sljitModulesLoaded:Int = 0;
@@ -531,13 +524,8 @@ class SwfAbcToHlJit {
 	}
 	#end
 
-	static inline function isDeferredEntryName(isDisplayCls:Bool, name:String):Bool {
-		if (!isDisplayCls)
-			return false;
-		return switch (name) {
-			case "setFighterCtrler", "initFighter", "setAssistCtrler", "setAttackerCtrler", "defineAction": true;
-			default: false;
-		};
+	static inline function isDeferredEntryName(module:SwfAbcModule, isDisplayCls:Bool, name:String):Bool {
+		return isDisplayCls && module.deferDisplayMember != null && module.deferDisplayMember(name);
 	}
 
 	static function isReservedDisplayProperty(name:String):Bool {
@@ -683,12 +671,12 @@ class SwfAbcToHlJit {
 		for (setter in [false, true]) {
 			var traits = setter ? cls.setters : cls.getters;
 			for (name => mt in traits) {
-				if (mt.unitIndex != cls.unitIndex || isDeferredEntryName(display, name)) continue;
+				if (mt.unitIndex != cls.unitIndex || isDeferredEntryName(module, display, name)) continue;
 				var body = module.getDecodedBody(cls.unitIndex, mt.methodIndex);
 				if (body == null || seen.exists(body.globalBodyId) || body.handlers.length > 0) continue;
 				seen.set(body.globalBodyId, true);
 				var slot = accessorSlot(cls, body, setter);
-				if (slot == null || slot.isConst && setter || !isSlotScalar(slot, display)) continue;
+				if (slot == null || slot.isConst && setter || !isSlotScalar(module, slot, display)) continue;
 				var sig = parseJitSignature(module, unit.abc, mt.methodIndex, body);
 				if (sig == null || sig.paramKinds.length != (setter ? 1 : 0)) continue;
 				if (setter) {
@@ -746,7 +734,7 @@ class SwfAbcToHlJit {
 		for (mName => mt in cls.methods) {
 			if (mName.indexOf(":") >= 0 || mName.indexOf(".") >= 0)
 				continue;
-			if (isDeferredEntryName(isDisplayCls, mName))
+			if (isDeferredEntryName(module, isDisplayCls, mName))
 				continue;
 			if (mt.unitIndex != unitIdx)
 				continue;
@@ -991,11 +979,9 @@ class SwfAbcToHlJit {
 		}
 		if (enableNativeHlJit && enableSljit && bundle.usesObjRegs)
 			cls.jitRetryPending = true;
-		#if avm2_jit_stats
 		for (rm in regMethods)
 			if (!rm.isSyntheticSuper)
 				report(rm.body, "backend");
-		#end
 		#end
 		if (!bundle.usesObjRegs) {
 			#if (hl && !hlc)
@@ -1178,12 +1164,12 @@ class SwfAbcToHlJit {
 		return JVoid;
 	}
 
-	static function isSlotScalar(slot:Null<AbcSlotTrait>, isDisplayCls:Bool):Bool {
+	static function isSlotScalar(module:SwfAbcModule, slot:Null<AbcSlotTrait>, isDisplayCls:Bool):Bool {
 		if (slot == null || slot.slotId <= 0)
 			return false;
 		if (isDisplayCls && isReservedDisplayProperty(slot.name))
 			return false;
-		if (isDeferredEntryName(isDisplayCls, slot.name))
+		if (isDeferredEntryName(module, isDisplayCls, slot.name))
 			return false;
 		return slot.typeCode == SwfAvm2Value.TYPE_INT
 			|| slot.typeCode == SwfAvm2Value.TYPE_UINT
@@ -1196,7 +1182,7 @@ class SwfAbcToHlJit {
 			return -1;
 		if (isDisplayCls && isReservedDisplayProperty(slot.name))
 			return -1;
-		if (isDeferredEntryName(isDisplayCls, slot.name))
+		if (isDeferredEntryName(module, isDisplayCls, slot.name))
 			return -1;
 		if (classifyVectorSlot(slot) != JUnset)
 			return -1;
@@ -1223,7 +1209,7 @@ class SwfAbcToHlJit {
 		if (!enableSljit || recvStaticVt <= 0)
 			return null;
 		var recvCls = findClassByVtable(module, recvStaticVt);
-		if (recvCls == null || isDeferredEntryName(recvCls.isSubtypeOf("flash.display.DisplayObject"), methodName))
+		if (recvCls == null || isDeferredEntryName(module, recvCls.isSubtypeOf("flash.display.DisplayObject"), methodName))
 			return null;
 		var foundAny = false;
 		var refParamKinds:Null<Array<Int>> = null;
@@ -1443,10 +1429,10 @@ class SwfAbcToHlJit {
 						return rejectOp(body, op);
 					var nm = nameLocals[a];
 					var slot = cls.slotsByName.get(nm);
-					if (nm == "Math" || candidates.exists(nm) || isSlotScalar(slot, isDisplayCls)
+					if (nm == "Math" || candidates.exists(nm) || isSlotScalar(module, slot, isDisplayCls)
 						|| isSlotObjectMark(module, slot, isDisplayCls) >= 0 || classifyVectorSlot(slot) != JUnset) {
 						// Direct fast path
-					} else if (!cls.getters.exists(nm) && !cls.setters.exists(nm) && !isDeferredEntryName(isDisplayCls, nm)
+					} else if (!cls.getters.exists(nm) && !cls.setters.exists(nm) && !isDeferredEntryName(module, isDisplayCls, nm)
 						&& (slot != null || cls.methods.exists(nm)
 							|| (!hasClassStaticMember(cls, nm)
 								&& !isLexicalGlobalOrExport(module, nm, namePool[a], namePackages[a])
@@ -1460,10 +1446,10 @@ class SwfAbcToHlJit {
 						return rejectOp(body, op);
 					var nm = nameLocals[a];
 					var slot = cls.slotsByName.get(nm);
-					if (nm == "Math" || isSlotScalar(slot, isDisplayCls)
+					if (nm == "Math" || isSlotScalar(module, slot, isDisplayCls)
 						|| isSlotObjectMark(module, slot, isDisplayCls) >= 0 || classifyVectorSlot(slot) != JUnset) {
 						// Fast unboxed / intrinsic path
-					} else if (!cls.getters.exists(nm) && !isDeferredEntryName(isDisplayCls, nm)
+					} else if (!cls.getters.exists(nm) && !isDeferredEntryName(module, isDisplayCls, nm)
 						&& ((isDisplayCls && isSupportedDisplayNumericProp(nm))
 							|| (slot != null && (slot.typeCode == SwfAvm2Value.TYPE_ANY
 								|| slot.typeCode == SwfAvm2Value.TYPE_OBJECT || slot.typeCode == SwfAvm2Value.TYPE_CUSTOM))
@@ -1484,12 +1470,12 @@ class SwfAbcToHlJit {
 					} else {
 						var nm = nameLocals[a];
 						var slot = cls.slotsByName.get(nm);
-						if (nm == "length" || isMathConstant(nm) || isSlotScalar(slot, isDisplayCls)
+						if (nm == "length" || isMathConstant(nm) || isSlotScalar(module, slot, isDisplayCls)
 							|| isSlotObjectMark(module, slot, isDisplayCls) >= 0 || classifyVectorSlot(slot) != JUnset) {
 							// Fast path on `this`
-						} else if (enableSljit && (paramKinds.indexOf(JObj) >= 0 || hasObjectSlots) && !isDeferredEntryName(isDisplayCls, nm)) {
+						} else if (enableSljit && (paramKinds.indexOf(JObj) >= 0 || hasObjectSlots) && !isDeferredEntryName(module, isDisplayCls, nm)) {
 							// Potentially peer object slot read; verified precisely in buildRegIr
-						} else if (!cls.getters.exists(nm) && !isDeferredEntryName(isDisplayCls, nm)) {
+						} else if (!cls.getters.exists(nm) && !isDeferredEntryName(module, isDisplayCls, nm)) {
 							usesHostBridge = true;
 						} else {
 							return rejectOp(body, op);
@@ -1505,11 +1491,11 @@ class SwfAbcToHlJit {
 					} else {
 						var nm = nameLocals[a];
 						var slot = cls.slotsByName.get(nm);
-						if (isSlotScalar(slot, isDisplayCls) || (slot != null && !slot.isConst && isSlotObjectMark(module, slot, isDisplayCls) >= 0)) {
+						if (isSlotScalar(module, slot, isDisplayCls) || (slot != null && !slot.isConst && isSlotObjectMark(module, slot, isDisplayCls) >= 0)) {
 							// Fast slot write on `this`
-						} else if (enableSljit && (paramKinds.indexOf(JObj) >= 0 || hasObjectSlots) && !isDeferredEntryName(isDisplayCls, nm)) {
+						} else if (enableSljit && (paramKinds.indexOf(JObj) >= 0 || hasObjectSlots) && !isDeferredEntryName(module, isDisplayCls, nm)) {
 							// Potentially peer object slot write; verified precisely in buildRegIr
-						} else if (!cls.setters.exists(nm) && !isDeferredEntryName(isDisplayCls, nm)
+						} else if (!cls.setters.exists(nm) && !isDeferredEntryName(module, isDisplayCls, nm)
 							&& ((isDisplayCls && isWritableDisplayNumericProp(nm)) || (slot != null && slot.typeCode == SwfAvm2Value.TYPE_ANY)
 								|| (slot == null && !cls.isSealed))) {
 							usesHostBridge = true;
@@ -1519,11 +1505,11 @@ class SwfAbcToHlJit {
 					}
 				case Avm2Op.GET_SLOT:
 					var sl = cls.slotsById.get(a);
-					if (!isSlotScalar(sl, isDisplayCls) && isSlotObjectMark(module, sl, isDisplayCls) < 0 && classifyVectorSlot(sl) == JUnset)
+					if (!isSlotScalar(module, sl, isDisplayCls) && isSlotObjectMark(module, sl, isDisplayCls) < 0 && classifyVectorSlot(sl) == JUnset)
 						return rejectOp(body, op);
 				case Avm2Op.SET_SLOT:
 					var wsl = cls.slotsById.get(a);
-					if (!isSlotScalar(wsl, isDisplayCls) && (wsl == null || wsl.isConst || isSlotObjectMark(module, wsl, isDisplayCls) < 0))
+					if (!isSlotScalar(module, wsl, isDisplayCls) && (wsl == null || wsl.isConst || isSlotObjectMark(module, wsl, isDisplayCls) < 0))
 						return rejectOp(body, op);
 				case Avm2Op.CALL_PROP:
 					if (a < 0 || a >= nameLocals.length || nameStaticFlags[a] == 0)
@@ -1534,9 +1520,9 @@ class SwfAbcToHlJit {
 						// Direct CALL_SELF (or CALL_OBJ on same class)
 					} else if (isMathIntrinsic(nm, b)) {
 						computeScore++;
-					} else if (enableSljit && !isDeferredEntryName(isDisplayCls, nm) && (paramKinds.indexOf(JObj) >= 0 || hasObjectSlots)) {
+					} else if (enableSljit && !isDeferredEntryName(module, isDisplayCls, nm) && (paramKinds.indexOf(JObj) >= 0 || hasObjectSlots)) {
 						// Potentially cross-object / interface ROP_CALL_OBJ; verified precisely in buildRegIr
-					} else if (b <= 2 && !isDeferredEntryName(isDisplayCls, nm)) {
+					} else if (b <= 2 && !isDeferredEntryName(module, isDisplayCls, nm)) {
 						usesHostBridge = true;
 					} else {
 						return rejectOp(body, op);
@@ -2932,7 +2918,7 @@ class SwfAbcToHlJit {
 								var vb = registerVecBinding(false, sl.slotId, vk == JArrayInt ? JArrayInt : (vk == JVecInt ? JInt : JFloat));
 								if (vb < 0) return false;
 								pushKM(vk, vb);
-							} else if (isSlotScalar(sl, isDisplayCls)) {
+							} else if (isSlotScalar(module, sl, isDisplayCls)) {
 								pushKM((sl.typeCode == SwfAvm2Value.TYPE_INT || sl.typeCode == SwfAvm2Value.TYPE_BOOL) ? JInt : JFloat);
 							} else if (omL >= 0) {
 								rm.usesObjRegs = true;
@@ -2960,7 +2946,7 @@ class SwfAbcToHlJit {
 									var pCls0 = findClassByVtable(module, recvP.m & 0xFFFF);
 									var pDisp0 = pCls0 != null && pCls0.isSubtypeOf("flash.display.DisplayObject");
 									var pSl0 = (pCls0 != null && !pCls0.getters.exists(pnm) && (!pDisp0 || !isReservedDisplayProperty(pnm))) ? pCls0.slotsByName.get(pnm) : null;
-									if (isSlotScalar(pSl0, pDisp0)) {
+									if (isSlotScalar(module, pSl0, pDisp0)) {
 										pushKM((pSl0.typeCode == SwfAvm2Value.TYPE_INT || pSl0.typeCode == SwfAvm2Value.TYPE_BOOL) ? JInt : JFloat);
 									} else {
 										var pom0 = isSlotObjectMark(module, pSl0, false);
@@ -2982,7 +2968,7 @@ class SwfAbcToHlJit {
 									var vb2 = registerVecBinding(false, sl2.slotId, vk2 == JArrayInt ? JArrayInt : (vk2 == JVecInt ? JInt : JFloat));
 									if (vb2 < 0) return false;
 									pushKM(vk2, vb2);
-								} else if (isSlotScalar(sl2, isDisplayCls)) {
+								} else if (isSlotScalar(module, sl2, isDisplayCls)) {
 									pushKM((sl2.typeCode == SwfAvm2Value.TYPE_INT || sl2.typeCode == SwfAvm2Value.TYPE_BOOL) ? JInt : JFloat);
 								} else if (om2 >= 0) {
 									rm.usesObjRegs = true;
@@ -3814,7 +3800,7 @@ class SwfAbcToHlJit {
 							var vbL = registerVecBinding(false, slotL.slotId, vkL == JArrayInt ? JArrayInt : (vkL == JVecInt ? JInt : JFloat));
 							if (vbL < 0) return false;
 							pushVal(vkL, -1, vbL);
-						} else if (isSlotScalar(slotL, isDisplayCls)) {
+						} else if (isSlotScalar(module, slotL, isDisplayCls)) {
 							if (slotL.typeCode == SwfAvm2Value.TYPE_INT || slotL.typeCode == SwfAvm2Value.TYPE_BOOL) {
 								var sri = topSlotI();
 								emit4(RegOp.GET_SLOT_I, sri, slotL.slotId, 0);
@@ -3887,7 +3873,7 @@ class SwfAbcToHlJit {
 							if (peerCls == null || peerCls.getters.exists(pName) || (peerIsDisp && isReservedDisplayProperty(pName)))
 								return false;
 							var peerSlot = peerCls.slotsByName.get(pName);
-							if (isSlotScalar(peerSlot, peerIsDisp)) {
+							if (isSlotScalar(module, peerSlot, peerIsDisp)) {
 								if (peerSlot.typeCode == SwfAvm2Value.TYPE_INT || peerSlot.typeCode == SwfAvm2Value.TYPE_BOOL) {
 									var psI = topSlotI();
 									emit4(RegOp.GET_OBJ_SLOT_I, psI, recvG.reg, peerSlot.slotId);
@@ -3913,7 +3899,7 @@ class SwfAbcToHlJit {
 								var vbP = registerVecBinding(false, slotP.slotId, vkP == JArrayInt ? JArrayInt : (vkP == JVecInt ? JInt : JFloat));
 								if (vbP < 0) return false;
 								pushVal(vkP, -1, vbP);
-							} else if (isSlotScalar(slotP, isDisplayCls)) {
+							} else if (isSlotScalar(module, slotP, isDisplayCls)) {
 								if (slotP.typeCode == SwfAvm2Value.TYPE_INT || slotP.typeCode == SwfAvm2Value.TYPE_BOOL) {
 									var sri2 = topSlotI();
 									emit4(RegOp.GET_SLOT_I, sri2, slotP.slotId, 0);
@@ -4008,7 +3994,7 @@ class SwfAbcToHlJit {
 							var wpSlot = wpCls.slotsByName.get(wName);
 							if (wpSlot == null || wpSlot.isConst)
 								return false;
-							if (isSlotScalar(wpSlot, wpIsDisp)) {
+							if (isSlotScalar(module, wpSlot, wpIsDisp)) {
 								if (wpSlot.typeCode == SwfAvm2Value.TYPE_INT || wpSlot.typeCode == SwfAvm2Value.TYPE_BOOL) {
 									var psvi = toIntReg(sval);
 									if (psvi < 0) return false;
@@ -4030,7 +4016,7 @@ class SwfAbcToHlJit {
 						} else if (wrecv.kind == JThis) {
 							var wslot = cls.slotsByName.get(wName);
 							var wom = (wslot != null && !wslot.isConst) ? isSlotObjectMark(module, wslot, isDisplayCls) : -1;
-							if (isSlotScalar(wslot, isDisplayCls)) {
+							if (isSlotScalar(module, wslot, isDisplayCls)) {
 								if (isNonScalarKind(sval.kind)) return false;
 								rm.recordWrittenSlot(wslot.slotId);
 								if (wslot.typeCode == SwfAvm2Value.TYPE_INT || wslot.typeCode == SwfAvm2Value.TYPE_BOOL) {
@@ -4075,7 +4061,7 @@ class SwfAbcToHlJit {
 					if (wslotS == null || wslotS.isConst)
 						return false;
 					var womS = isSlotObjectMark(module, wslotS, isDisplayCls);
-					if (isSlotScalar(wslotS, isDisplayCls)) {
+					if (isSlotScalar(module, wslotS, isDisplayCls)) {
 						if (isNonScalarKind(svalS.kind)) return false;
 						rm.recordWrittenSlot(wslotS.slotId);
 						if (wslotS.typeCode == SwfAvm2Value.TYPE_INT || wslotS.typeCode == SwfAvm2Value.TYPE_BOOL) {
