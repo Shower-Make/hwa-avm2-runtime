@@ -1,4 +1,4 @@
-package swf;
+﻿package swf;
 import display.Affine2D;
 
 import display.IDisplayBackend;
@@ -13,7 +13,7 @@ import swf.SwfModel.SwfMovie;
 import swf.SwfModel.SwfSymbol;
 import swf.SwfShapeMesh.SwfShapeMeshData;
 import swf.avm2.SwfAbcModule;
-import swf.bridge.SwfHitboxExtractor;
+import swf.SwfGeometry;
 
 /** Per-player asset cache. Definitions and tiles are shared; each placement gets its own image node. */
 class SwfVisualAssets {
@@ -36,7 +36,7 @@ class SwfVisualAssets {
 		if (cur <= 0) {
 			movieLeases.remove(movie);
 			SwfAbcModule.evict(movie);
-			SwfHitboxExtractor.evict(movie);
+			SwfGeometry.evict(movie);
 			SwfMovieClipInstance.evictMovieCache(movie);
 		} else {
 			movieLeases.set(movie, cur);
@@ -424,3 +424,4 @@ class SwfVisualAssets {
 		if (disposed) throw "SWF visual assets have been disposed";
 	}
 }
+

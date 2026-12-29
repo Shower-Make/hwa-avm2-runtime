@@ -1,4 +1,4 @@
-package swf.avm2;
+﻿package swf.avm2;
 
 import swf.avm2.SwfAvm2Frame as ArenaFrame;
 import swf.avm2.ISwfAvm2Host.ISwfFilteredPropertyHost;
@@ -192,7 +192,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	static inline var MAX_DIAGNOSTIC_LOG = 128;
 	var _disposed:Bool = false;
 	static final EMPTY_ARGS:Array<Dynamic> = [];
-	public static var defaultBattleJitEnabled:Bool = true;
+	public static var defaultJitEnabled:Bool = true;
 	public var instructionLimit:Int = INSTRUCTION_LIMIT;
 	public var totalInstructionsExecuted:Int = 0;
 	#if avm2_jit_stats
@@ -2000,7 +2000,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	}
 }
 
-/** Unboxed flat per-body 2-Way Polymorphic Inline Cache arrays (`ArrayBytes_Int` on HashLink — zero heap objects per IC slot). */
+/** Unboxed flat per-body 2-Way Polymorphic Inline Cache arrays (`ArrayBytes_Int` on HashLink 鈥?zero heap objects per IC slot). */
 @:allow(swf.avm2) class BodyIcTable {
 	public final vtableIds:Array<Int> = [];
 	public final kinds:Array<Int> = [];
@@ -2127,3 +2127,4 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 		return tracePrefix + Std.string(value);
 	}
 }
+

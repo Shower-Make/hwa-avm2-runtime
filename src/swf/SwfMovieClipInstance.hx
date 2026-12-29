@@ -1,4 +1,4 @@
-package swf;
+﻿package swf;
 import display.Affine2D;
 import display.BlendMode;
 import display.FrameHitboxData;
@@ -7,7 +7,7 @@ import format.swf.Data.BlendMode as SwfBlendMode;
 import haxe.ds.ObjectMap;
 import swf.avm2.SwfAvm2DisplayBridge;
 import swf.avm2.SwfAvm2Runtime;
-import swf.bridge.SwfHitboxExtractor;
+import swf.SwfGeometry;
 import tools.geom.Bounds;
 
 import display.IDisplayBackend;
@@ -259,12 +259,12 @@ class SwfMovieClipInstance {
 			if (child == null) continue;
 			var localMat = child.node.getLocalMatrix();
 			var m = localMat == null ? matrix : MatrixOps.multiply(localMat, matrix);
-			var b = child.clip != null ? child.clip.geometry(m) : SwfHitboxExtractor.symbolTransformedBounds(movie, placement.characterId, m);
+			var b = child.clip != null ? child.clip.geometry(m) : SwfGeometry.symbolTransformedBounds(movie, placement.characterId, m);
 			if (b == null || b.isEmpty()) continue;
 			if (attack) data.hitBoxes.push({name:name.substr(0, name.length - 3), bounds:b});
 			else {
-				if (lower == "bdmn") SwfHitboxExtractor.unionInto(body, b);
-				SwfHitboxExtractor.unionInto(hurt, b);
+				if (lower == "bdmn") SwfGeometry.unionInto(body, b);
+				SwfGeometry.unionInto(hurt, b);
 			}
 		}
 		if (body.isEmpty()) {
@@ -284,7 +284,7 @@ class SwfMovieClipInstance {
 		var local = MatrixOps.localOf(child.node);
 		var transform = MatrixOps.multiply(local, matrix);
 		if (child.clip != null) return child.clip.geometry(transform);
-		return SwfHitboxExtractor.symbolTransformedBounds(movie, child.symbol.characterId, transform);
+		return SwfGeometry.symbolTransformedBounds(movie, child.symbol.characterId, transform);
 	}
 
 	public function geometry(matrix:Affine2D, ?preferred:String):Null<Bounds> {
@@ -292,9 +292,9 @@ class SwfMovieClipInstance {
 			var btnRes = new Bounds();
 			for (hp in selfSymbol.buttonHitPlacements) {
 				var hm = MatrixOps.multiply(hp.transform, matrix);
-				var hb = SwfHitboxExtractor.symbolTransformedBounds(movie, hp.characterId, hm);
+				var hb = SwfGeometry.symbolTransformedBounds(movie, hp.characterId, hm);
 				if (hb != null && !hb.isEmpty())
-					SwfHitboxExtractor.unionInto(btnRes, hb);
+					SwfGeometry.unionInto(btnRes, hb);
 			}
 			if (!btnRes.isEmpty()) return btnRes;
 		}
@@ -303,10 +303,10 @@ class SwfMovieClipInstance {
 		for (child in children) {
 			if (selected != null && child != selected) continue;
 			var m = MatrixOps.multiply(MatrixOps.localOf(child.node), matrix);
-			var b = child.clip == null ? SwfHitboxExtractor.symbolTransformedBounds(movie, child.symbol.characterId, m)
+			var b = child.clip == null ? SwfGeometry.symbolTransformedBounds(movie, child.symbol.characterId, m)
 				: child.clip.geometry(m);
 			if (b == null || b.isEmpty()) continue;
-			SwfHitboxExtractor.unionInto(result, b);
+			SwfGeometry.unionInto(result, b);
 		}
 		return result.isEmpty() ? null : result;
 	}
@@ -889,3 +889,4 @@ private class SwfTimelineChild {
 		releaseTransferredWrapper();
 	}
 }
+

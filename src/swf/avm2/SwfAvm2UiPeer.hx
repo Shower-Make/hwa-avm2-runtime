@@ -1,4 +1,4 @@
-package swf.avm2;
+﻿package swf.avm2;
 
 import display.Affine2D;
 import display.DisplayPoint;
@@ -23,7 +23,7 @@ import swf.SwfModel.SwfSymbol;
 import swf.SwfMovieClipInstance;
 import swf.SwfVisualAssets;
 import swf.avm2.SwfAbcModule.AbcClassInfo;
-import swf.bridge.SwfHitboxExtractor;
+import swf.SwfGeometry;
 import tools.geom.Bounds;
 
 enum abstract UiPeerKind(Int) to Int {
@@ -2578,7 +2578,7 @@ class SwfAvm2UiPeer {
 		if (owner.clip != null && !@:privateAccess owner.clip.disposed) {
 			var cb = owner.clip.localBounds();
 			if (cb != null && !cb.isEmpty())
-				SwfHitboxExtractor.unionInto(res, cb);
+				SwfGeometry.unionInto(res, cb);
 		}
 		if (kind == PK_BITMAP && bitmapDataObj != null && bitmapDataObj.uiPeer != null) {
 			var bw = bitmapDataObj.uiPeer.bmdWidth;
@@ -2586,7 +2586,7 @@ class SwfAvm2UiPeer {
 			if (bw > 0 && bh > 0) {
 				var b = new Bounds();
 				b.set(0, 0, bw, bh);
-				SwfHitboxExtractor.unionInto(res, b);
+				SwfGeometry.unionInto(res, b);
 			}
 		}
 		if (kind == PK_TEXT && displayText != null) {
@@ -2594,10 +2594,10 @@ class SwfAvm2UiPeer {
 			var th = displayText.fieldHeight > 0 ? displayText.fieldHeight : displayText.textHeight + 4;
 			var b = new Bounds();
 			b.set(0, 0, Math.max(4, tw), Math.max(4, th));
-			SwfHitboxExtractor.unionInto(res, b);
+			SwfGeometry.unionInto(res, b);
 		}
 		if (gfxBounds != null && !gfxBounds.isEmpty())
-			SwfHitboxExtractor.unionInto(res, gfxBounds);
+			SwfGeometry.unionInto(res, gfxBounds);
 		if (includeChildren) for (ch in children) {
 			if (ch != null && !ch.disposed && ch.uiPeer != null) {
 				var cNode = displayNodeOf(ch);
@@ -2611,7 +2611,7 @@ class SwfAvm2UiPeer {
 					var sy = cNode != null ? Math.abs(cNode.scaleY) : 1.0;
 					var tb = new Bounds();
 					tb.set(cx + cb2.xMin * sx, cy + cb2.yMin * sy, cb2.width * sx, cb2.height * sy);
-					SwfHitboxExtractor.unionInto(res, tb);
+					SwfGeometry.unionInto(res, tb);
 				}
 			}
 		}
@@ -2684,7 +2684,7 @@ class SwfAvm2UiPeer {
 		if (targetPeer.gfxBounds == null)
 			targetPeer.gfxBounds = new Bounds();
 		_scratchBounds.set(w < 0 ? x + w : x, h < 0 ? y + h : y, Math.abs(w), Math.abs(h));
-		SwfHitboxExtractor.unionInto(targetPeer.gfxBounds, _scratchBounds);
+		SwfGeometry.unionInto(targetPeer.gfxBounds, _scratchBounds);
 	}
 
 	function addQuadVertices(verts:Array<MeshVertex>, x0:Float, y0:Float, x1:Float, y1:Float, x2:Float, y2:Float, x3:Float, y3:Float, tileW:Float = 1.0,
@@ -4796,3 +4796,4 @@ class SwfAvm2UiPeer {
 		return Math.isNaN(n) ? fallback : n;
 	}
 }
+

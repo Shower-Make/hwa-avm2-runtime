@@ -1,4 +1,4 @@
-package;
+﻿package;
 
 import format.abc.Data;
 import format.abc.OpWriter;
@@ -361,7 +361,7 @@ class SwfAvm2RecordEscapePoolTest {
 	static function makeVm(mode:String):{vm:SwfAvm2Runtime, probe:SwfAvm2Object} {
 		SwfAbcToHlJit.enableMixedJit = (mode == "mixed");
 		SwfMixedJit.enableRegions = (mode == "mixed");
-		SwfAvm2Runtime.defaultBattleJitEnabled = (mode != "off");
+		SwfAvm2Runtime.defaultJitEnabled = (mode != "off");
 		var mod = buildModule();
 		mod.prewarmAll(mode != "off");
 		var vm = new SwfAvm2Runtime(null, mod);
@@ -528,3 +528,4 @@ class SwfAvm2RecordEscapePoolTest {
 		Sys.println('================================================================================');
 	}
 }
+

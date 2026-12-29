@@ -1,4 +1,4 @@
-package;
+﻿package;
 
 import display.Display;
 import display.IAnimSpace;
@@ -47,7 +47,7 @@ import tools.input.PlayerInputSet;
  *    rollback restoration, and JIT/unboxed fast-path preservation across EVERY mutable state domain
  *    of SwfAvm2Runtime under both Interpreter ("off") and Whole-Method Native SLJIT ("mixed").
  * 2. Tests multi-checkpoint GGPO misprediction rollback + divergent branch + replay determinism
- *    on both real heavy-code fighters (艾绯莉多（afilido）——流光.swf and 新宿宿傩.swf) under "off" and "mixed".
+ *    on both real heavy-code fighters (鑹剧化鑾夊锛坅filido锛夆€斺€旀祦鍏?swf and 鏂板瀹垮偐.swf) under "off" and "mixed".
  */
 @:access(swf.avm2.SwfAvm2Runtime)
 @:access(swf.avm2.SwfAvm2Object)
@@ -391,7 +391,7 @@ class SwfAvm2FullVmRollbackTest {
 
 	static function runEveryVmDomainRollbackSuite(mode:String):Void {
 		SwfAbcToHlJit.enableMixedJit = (mode == "mixed");
-		SwfAvm2Runtime.defaultBattleJitEnabled = (mode != "off");
+		SwfAvm2Runtime.defaultJitEnabled = (mode != "off");
 
 		var mod = buildProbeModule();
 		mod.prewarmAll(mode != "off");
@@ -883,7 +883,7 @@ class SwfAvm2FullVmRollbackTest {
 			throw 'Missing heavy fighter SWF: $swfFile';
 		activeSwfFile = swfFile;
 		SwfAbcToHlJit.enableMixedJit = (mode == "mixed");
-		SwfAvm2Runtime.defaultBattleJitEnabled = (mode != "off");
+		SwfAvm2Runtime.defaultJitEnabled = (mode != "off");
 
 		Display.backend = new RollbackAuditSwfBackend();
 		var opponent = FighterFactory.createFighterByPath("fighters/auditsample/config.json", 2, "dummy-p2", PlayerInputSet.defaultP2());
@@ -1031,8 +1031,8 @@ class SwfAvm2FullVmRollbackTest {
 		runEveryVmDomainRollbackSuite("mixed");
 		Sys.println('[PASS] Part 1B (Whole-Method Native SLJIT "mixed"): every AVM2 data type, peer, jitHdr, & unboxed fast-path survived rollback!');
 
-		var afilidoPath = "swf/heavycode/艾绯莉多（afilido）——流光.swf";
-		var sukunaPath = "swf/heavycode/新宿宿傩.swf";
+		var afilidoPath = "swf/heavycode/鑹剧化鑾夊锛坅filido锛夆€斺€旀祦鍏?swf";
+		var sukunaPath = "swf/heavycode/鏂板瀹垮偐.swf";
 
 		var afOff = runHeavyFighterRollbackCheck(afilidoPath, "off", [10, 350, 870]);
 		var afMix = runHeavyFighterRollbackCheck(afilidoPath, "mixed", [10, 350, 870]);
@@ -1084,3 +1084,4 @@ private class RollbackAuditSwfSpace implements IAnimSpace {
 
 	public function clear():Void {}
 }
+
