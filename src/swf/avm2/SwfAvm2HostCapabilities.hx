@@ -1,12 +1,23 @@
 package swf.avm2;
 
+import display.IDisplayBackend;
+import display.IDisplayTile;
+import display.IDisplayTileFactory;
 import haxe.io.Bytes;
-import tools.AssetPaths;
+import swf.SwfDisplayHostAdapter;
+import swf.SwfDisplayHost;
 
 /** Resource operations supplied by an AVM2 host. */
 typedef SwfAvm2ResourceHost = {
 	function normalizePath(rawPath:String):String;
 	function readBytes(path:String):Null<Bytes>;
+	function readText(path:String):Null<String>;
+	function exists(path:String):Bool;
+	function isDirectory(path:String):Bool;
+	function fileSize(path:String):Null<Int>;
+	function moveFile(source:String, destination:String):Bool;
+	function deleteFile(path:String):Bool;
+	function writeTextAtomic(path:String, text:String):Bool;
 	function savesDirectory():Null<String>;
 };
 
@@ -36,24 +47,114 @@ typedef SwfAvm2VideoHost = {
 	 * audio device into the runtime.
 	 */
 class SwfAvm2HostCapabilities {
+	public var display:Null<SwfDisplayHost>;
 	public var resources:Null<SwfAvm2ResourceHost>;
 	public var media:Null<SwfAvm2MediaHost>;
 	public var fonts:Null<SwfAvm2FontHost>;
 	public var video:Null<SwfAvm2VideoHost>;
 
 	public function new(?resources:SwfAvm2ResourceHost, ?media:SwfAvm2MediaHost, ?fonts:SwfAvm2FontHost,
-			?video:SwfAvm2VideoHost) {
+			?video:SwfAvm2VideoHost, ?display:SwfDisplayHost) {
+		this.display = display;
 		this.resources = resources;
 		this.media = media;
 		this.fonts = fonts;
 		this.video = video;
 	}
 
-	public static function fallback(?readBytes:String->Null<Bytes>):SwfAvm2HostCapabilities {
-		return new SwfAvm2HostCapabilities({
-			normalizePath: raw -> AssetPaths.normalize(raw),
+	/** Adapter used while existing hosts still expose the legacy display contracts directly. */
+	public static function legacyDisplay(backend:IDisplayBackend, tileFactory:IDisplayTileFactory):SwfDisplayHost {
+		return SwfDisplayHostAdapter.fromLegacy(backend, tileFactory);
+	}
+
+	public static function fallback(?readBytes:String->Null<Bytes>, ?backend:IDisplayBackend,
+			?tileFactory:IDisplayTileFactory):SwfAvm2HostCapabilities {
+		var result = new SwfAvm2HostCapabilities({
+			normalizePath: raw -> SwfAvm2ResourcePaths.normalize(raw),
 			readBytes: path -> readBytes == null ? null : readBytes(path),
-			savesDirectory: () -> AssetPaths.resolveSavesDir()
+			readText: path -> {
+				#if sys
+				try return sys.io.File.getContent(path) catch (_:Dynamic) return null;
+				#else
+				return null;
+				#end
+			},
+			exists: path -> {
+				#if sys
+				return sys.FileSystem.exists(path);
+				#else
+				return false;
+				#end
+			},
+			isDirectory: path -> {
+				#if sys
+				return sys.FileSystem.exists(path) && sys.FileSystem.isDirectory(path);
+				#else
+				return false;
+				#end
+			},
+			fileSize: path -> {
+				#if sys
+				try {
+					if (sys.FileSystem.exists(path) && !sys.FileSystem.isDirectory(path))
+						return sys.FileSystem.stat(path).size;
+				} catch (_:Dynamic) {}
+				return null;
+				#else
+				return null;
+				#end
+			},
+			moveFile: (source, destination) -> {
+				#if sys
+				try {
+					sys.FileSystem.rename(source, destination);
+					return true;
+				} catch (_:Dynamic) return false;
+				#else
+				return false;
+				#end
+			},
+			deleteFile: path -> {
+				#if sys
+				try {
+					if (sys.FileSystem.exists(path) && !sys.FileSystem.isDirectory(path)) sys.FileSystem.deleteFile(path);
+					return true;
+				} catch (_:Dynamic) return false;
+				#else
+				return true;
+				#end
+			},
+			writeTextAtomic: (path, text) -> writeTextAtomic(path, text),
+			savesDirectory: () -> "saves"
 		});
+		if (backend != null && tileFactory != null)
+			result.display = legacyDisplay(backend, tileFactory);
+		return result;
+	}
+
+	static function writeTextAtomic(path:String, text:String):Bool {
+		#if sys
+		try {
+			var dir = haxe.io.Path.directory(path);
+			if (!sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
+			var tmp = path + ".tmp";
+			var backup = path + ".previous";
+			sys.io.File.saveContent(tmp, text);
+			if (sys.FileSystem.exists(path)) {
+				if (sys.FileSystem.isDirectory(path) || sys.FileSystem.exists(backup)) return false;
+				sys.FileSystem.rename(path, backup);
+				try sys.FileSystem.rename(tmp, path) catch (error:Dynamic) {
+					sys.FileSystem.rename(backup, path);
+					throw error;
+				}
+				sys.FileSystem.deleteFile(backup);
+			} else {
+				sys.FileSystem.rename(tmp, path);
+			}
+			return true;
+		} catch (_:Dynamic) return false;
+		#else
+		return false;
+		#end
 	}
 }

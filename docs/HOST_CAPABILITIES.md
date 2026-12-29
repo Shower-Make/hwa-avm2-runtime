@@ -23,9 +23,17 @@ filesystem.
 - Network and filesystem access
 - Clock, input, and platform notification sources
 
-The initial callback boundary is `SwfAvm2HostCapabilities`. Its resource,
-media, font, and video callbacks are optional. Existing callback fields remain
-compatible while projects migrate to the capability object.
+The callback boundary is `SwfAvm2HostCapabilities`. Its display, resource,
+media, font, and video callbacks are optional. `SwfDisplayHost` is also used
+by generic SWF timeline and visual-asset code. The display capability covers
+node creation, text/image creation, RGBA tile upload/disposal, image decode,
+mesh creation, and z-order operations. Existing backend and tile-factory
+constructors remain available through a migration adapter.
+
+The resource capability includes byte and text reads, path normalization,
+save-directory lookup, file metadata, deletion, moves, and atomic text writes.
+The default local implementation is platform-neutral at the API boundary.
+Projects may inject their own asset lookup and persistence rules.
 
 ## Fallback rules
 

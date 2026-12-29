@@ -1,10 +1,9 @@
 ﻿package swf;
 import display.Affine2D;
 
-import display.IDisplayBackend;
 import display.IDisplayNode;
-import display.IDisplayMeshBackend;
 import display.IDisplayMeshBackend.MeshBatch;
+import display.IDisplayBackend;
 import display.IDisplayTile;
 import display.IDisplayTileFactory;
 import haxe.ds.ObjectMap;
@@ -43,9 +42,7 @@ class SwfVisualAssets {
 		}
 	}
 
-	final backend:IDisplayBackend;
-	final uploader:IDisplayTileFactory;
-	final meshBackend:Null<IDisplayMeshBackend>;
+	final host:SwfDisplayHost;
 	final owners:ObjectMap<SwfSymbol, SwfMovie> = new ObjectMap();
 	final bitmaps:ObjectMap<SwfSymbol, SwfBitmapData> = new ObjectMap();
 	final tiles:ObjectMap<SwfSymbol, IDisplayTile> = new ObjectMap();
@@ -60,10 +57,15 @@ class SwfVisualAssets {
 	var disposeRequested = false;
 	var displayLeases = 0;
 
-	public function new(movie:SwfMovie, backend:IDisplayBackend, uploader:IDisplayTileFactory, rootSymbolId:Int = 0) {
-		this.backend = backend;
-		this.uploader = uploader;
-		meshBackend = Std.isOfType(backend, IDisplayMeshBackend) ? cast backend : null;
+	public function new(movie:SwfMovie, hostOrBackend:Dynamic, ?legacyUploader:IDisplayTileFactory, rootSymbolId:Int = 0) {
+		if (Std.isOfType(hostOrBackend, IDisplayBackend)) {
+			var legacyBackend:IDisplayBackend = cast hostOrBackend;
+			var uploader = legacyUploader == null ? legacyBackend.createTileFactory() : legacyUploader;
+			if (uploader == null) throw "SWF display backend did not provide a tile factory";
+			this.host = SwfDisplayHostAdapter.fromLegacy(legacyBackend, uploader);
+		} else {
+			this.host = cast hostOrBackend;
+		}
 		index(movie, new ObjectMap<SwfMovie, Bool>());
 		if (rootSymbolId == 0 && movie != null && movie.exportedSymbols.exists("main_mc"))
 			rootSymbolId = movie.exportedSymbols.get("main_mc");
@@ -236,7 +238,7 @@ class SwfVisualAssets {
 				}
 				var mesh = SwfShapeMesh.build(shape, id -> bitmapFor(owners.get(symbol), id));
 				shapeMeshes.set(symbol, mesh);
-				if (mesh == null || meshBackend == null) tileFor(symbol);
+				if (mesh == null) tileFor(symbol);
 				else if (!bulkPreloading) bitmaps.clear();
 			default:
 		}
@@ -266,7 +268,7 @@ class SwfVisualAssets {
 		var bitmap = switch (symbol.definition) {
 			case TBitsLossless(data): SwfBitmapDecoder.decode(data, false);
 			case TBitsLossless2(data): SwfBitmapDecoder.decode(data, true);
-			case TBitsJPEG(id, data): SwfBitmapDecoder.decodeJpeg(id, data, backend.decodeImage, owners.get(symbol).jpegTables);
+			case TBitsJPEG(id, data): SwfBitmapDecoder.decodeJpeg(id, data, host.decodeImage, owners.get(symbol).jpegTables);
 			default: return null;
 		};
 		if (bulkPreloading && bitmap != null)
@@ -284,7 +286,7 @@ class SwfVisualAssets {
 		var pixelScale = pixelScaleFor(symbol);
 		switch (symbol.definition) {
 			case TShape(_, shape):
-				var raster = SwfShapeRasterizer.rasterize(shape, id -> bitmapFor(owner, id), pixelScale, backend.assetWorkProgress);
+				var raster = SwfShapeRasterizer.rasterize(shape, id -> bitmapFor(owner, id), pixelScale, host.assetWorkProgress);
 				if (raster != null) {
 					bitmap = raster.bitmap;
 					pixelScale = raster.pixelScale;
@@ -294,7 +296,7 @@ class SwfVisualAssets {
 			case TBitsLossless(_), TBitsLossless2(_), TBitsJPEG(_, _): bitmap = decodeBitmap(symbol);
 			default:
 		}
-		var tile = bitmap == null ? null : uploader.createRgba(bitmap.width, bitmap.height, bitmap.rawRGBA(), x, y,
+		var tile = bitmap == null ? null : host.createRgba(bitmap.width, bitmap.height, bitmap.rawRGBA(), x, y,
 			bitmap.width / pixelScale, bitmap.height / pixelScale);
 		tiles.set(symbol, tile);
 		if (!bulkPreloading)
@@ -336,10 +338,13 @@ class SwfVisualAssets {
 			}
 		}
 		var mesh = shapeMeshes.get(symbol);
-		if (meshBackend != null && mesh != null) return createShapeMeshNode(mesh, owners.get(symbol));
+		if (mesh != null) {
+			var meshNode = createShapeMeshNode(mesh, owners.get(symbol));
+			if (meshNode != null) return meshNode;
+		}
 		var tile = tileFor(symbol);
 		if (tile == null) return null;
-		var image = backend.createImage(tile);
+		var image = host.createImage(tile, null);
 		if (image == null) throw "SWF backend does not support image nodes";
 		image.setSmooth(true);
 		return image.node;
@@ -370,7 +375,7 @@ class SwfVisualAssets {
 				smooth: batch.smooth
 			});
 		}
-		return meshBackend.createMesh(batches);
+		return host.createMesh(batches);
 	}
 
 	function tileForBitmapId(owner:SwfMovie, id:Int):Null<IDisplayTile> {
@@ -406,9 +411,9 @@ class SwfVisualAssets {
 	function disposeNow():Void {
 		if (disposed) return;
 		disposed = true;
-		for (tile in tiles) if (tile != null) uploader.disposeTile(tile);
+		for (tile in tiles) if (tile != null) host.disposeTile(tile);
 		tiles.clear();
-		for (tile in retiredTiles) if (tile != null) uploader.disposeTile(tile);
+		for (tile in retiredTiles) if (tile != null) host.disposeTile(tile);
 		retiredTiles.resize(0);
 		shapeMeshes.clear();
 		bitmaps.clear();

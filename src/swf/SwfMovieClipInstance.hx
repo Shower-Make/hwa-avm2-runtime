@@ -65,6 +65,7 @@ class SwfMovieClipInstance {
 	var transferred:Map<Int, Int>;
 
 	final backend:IDisplayBackend;
+	final displayHost:Null<SwfDisplayHost>;
 	final createLeaf:Null<SwfSymbol->IDisplayNode>;
 	final runtime:Null<ISwfTimelineRuntime>;
 	final frames:Array<SwfFrame>;
@@ -94,10 +95,11 @@ class SwfMovieClipInstance {
 	public function new(movie:SwfMovie, backend:IDisplayBackend, ?createLeaf:SwfSymbol->IDisplayNode,
 			?framesOverride:Array<SwfFrame>, ?nodeOverride:IDisplayObject, ?ancestryOverride:Array<SwfSymbol>,
 			?runtime:ISwfTimelineRuntime, characterId:Int = 0, ?parentClip:SwfMovieClipInstance,
-			deferStartup:Bool = false, ?selfSymbolOverride:SwfSymbol) {
+			deferStartup:Bool = false, ?selfSymbolOverride:SwfSymbol, ?displayHost:SwfDisplayHost) {
 		this.movie = movie;
 		this.frames = framesOverride != null ? framesOverride : (movie == null ? [] : movie.frames);
 		this.backend = backend;
+		this.displayHost = displayHost;
 		this.createLeaf = createLeaf;
 		this.runtime = runtime;
 		this.runtimeRef = runtime;
@@ -111,7 +113,9 @@ class SwfMovieClipInstance {
 			this.playing = false;
 		}
 		this.children = childrenMapPool.length > 0 ? childrenMapPool.pop() : new Map();
-		this.node = nodeOverride == null ? backend.createRoot() : nodeOverride;
+		this.node = nodeOverride == null
+			? (displayHost == null ? backend.createRoot() : displayHost.createRoot(null))
+			: nodeOverride;
 		if (parentClip == null && !deferStartup) {
 			try start() catch (error:Dynamic) {
 				dispose();
@@ -121,12 +125,13 @@ class SwfMovieClipInstance {
 	}
 
 	public static function fromSymbol(movie:SwfMovie, id:Int, backend:IDisplayBackend,
-			?createLeaf:SwfSymbol->IDisplayNode, ?runtime:ISwfTimelineRuntime, deferStartup:Bool = false):SwfMovieClipInstance {
+			?createLeaf:SwfSymbol->IDisplayNode, ?runtime:ISwfTimelineRuntime, deferStartup:Bool = false,
+			?displayHost:SwfDisplayHost):SwfMovieClipInstance {
 		var resolved = resolveSymbol(movie, id);
 		if (resolved == null || !(resolved.symbol.definition.match(TClip(_, _, _)) || resolved.symbol.definition.match(TButton(_, _, _))))
 			throw 'SWF character $id is not a MovieClip or SimpleButton';
 		return new SwfMovieClipInstance(resolved.movie, backend, createLeaf, resolved.symbol.frames,
-			null, null, runtime, resolved.symbol.characterId, null, deferStartup, resolved.symbol);
+			null, null, runtime, resolved.symbol.characterId, null, deferStartup, resolved.symbol, displayHost);
 	}
 
 	function hasAncestorSymbol(sym:SwfSymbol):Bool {
@@ -748,8 +753,8 @@ class SwfMovieClipInstance {
 		var editText:IDisplayText = null;
 		if (symbol.editText != null) {
 			var def = symbol.editText;
-			var container = backend.createRoot();
-			editText = backend.createText(container);
+			var container = displayHost == null ? backend.createRoot() : displayHost.createRoot(null);
+			editText = displayHost == null ? backend.createText(container) : displayHost.createText(container);
 			if (editText != null) {
 				editText.node.x = def.x;
 				editText.node.y = def.y;
@@ -766,15 +771,15 @@ class SwfMovieClipInstance {
 		} else {
 			switch (symbol.definition) {
 				case TClip(_, _, _), TButton(_, _, _):
-					var container = backend.createRoot();
+					var container = displayHost == null ? backend.createRoot() : displayHost.createRoot(null);
 					displayNode = container;
 					if (!hasAncestorSymbol(symbol)) {
 						nested = new SwfMovieClipInstance(symbolMovie, backend, createLeaf, symbol.frames,
-							container, null, runtime, symbol.characterId, this, false, symbol);
+							container, null, runtime, symbol.characterId, this, false, symbol, displayHost);
 					}
 				default:
 					displayNode = createLeaf == null ? null : createLeaf(symbol);
-					if (displayNode == null) displayNode = backend.createRoot();
+					if (displayNode == null) displayNode = displayHost == null ? backend.createRoot() : displayHost.createRoot(null);
 			}
 		}
 		return SwfTimelineChild.acquire(symbol, displayNode, nested, editText, instanceId);

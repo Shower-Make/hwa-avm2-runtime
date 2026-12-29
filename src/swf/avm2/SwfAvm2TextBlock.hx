@@ -150,7 +150,7 @@ class SwfAvm2TextBlock extends SwfAvm2Record {
 		var atoms:Array<LineAtom> = [];
 		var i = start, x = indent, run = 0, wrap = 0, emergency = false;
 		while (run < runs.length && runs[run].end <= start) run++;
-		var measure = rt.uiContext == null ? null : rt.uiContext.backend.createText();
+		var measure = rt.uiContext == null ? null : rt.uiContext.createDisplayText();
 		var advances:Map<String,Float> = [];
 		while (i < s.length && atoms.length < 1000000) {
 			while (run < runs.length && i >= runs[run].end) run++;

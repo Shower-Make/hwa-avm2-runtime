@@ -1,13 +1,14 @@
 package swf.avm2;
 
 import swf.avm2.SwfAvm2Builtins as AS;
-import tools.AssetPaths;
+import swf.avm2.SwfAvm2HostCapabilities.SwfAvm2ResourceHost;
 import haxe.io.Bytes;
 
 /** Existing JSON save format. Bulk operations are restricted to records opened by this context. */
 class SwfAvm2SharedObject extends SwfAvm2Record {
 	final data = new SwfAvm2Record();
 	final path:String;
+	final resources:SwfAvm2ResourceHost;
 	final dirty:Map<String,Bool> = [];
 	var queued = false;
 	var written = false;
@@ -17,7 +18,7 @@ class SwfAvm2SharedObject extends SwfAvm2Record {
 		var name = ~/[^a-zA-Z0-9_.-]/g.replace(safe,"_");
 		name = ~/^\.+/.replace(name,"");
 		if (name == "") name = "default";
-		return (root ?? AssetPaths.resolveSavesDir())+"/"+name+".json";
+		return (root ?? "saves")+"/"+name+".json";
 	}
 
 	static function local(rt:SwfAvm2Runtime,a:Array<Dynamic>):Bool {
@@ -28,7 +29,6 @@ class SwfAvm2SharedObject extends SwfAvm2Record {
 	@:avm2Static("flash.net.SharedObject.getDiskUsage")
 	public static function usage(rt:SwfAvm2Runtime,a:Array<Dynamic>):Float {
 		var bytes = 0.;
-		#if sys
 		var ctx = rt.uiContext;
 		if (ctx != null && local(rt,a)) {
 			var seen:Map<String,Bool> = [];
@@ -36,10 +36,10 @@ class SwfAvm2SharedObject extends SwfAvm2Record {
 				var rec = Std.downcast(item,SwfAvm2SharedObject);
 				if (rec == null || seen.exists(rec.path)) continue;
 				seen.set(rec.path,true);
-				try if (!sys.FileSystem.isDirectory(rec.path)) bytes += sys.FileSystem.stat(rec.path).size catch (_:Dynamic) {}
+				var size = rec.resources.fileSize(rec.path);
+				if (size != null) bytes += size;
 			}
 		}
-		#end
 		return bytes;
 	}
 
@@ -57,25 +57,27 @@ class SwfAvm2SharedObject extends SwfAvm2Record {
 	public static function getLocal(rt:SwfAvm2Runtime,name:String):SwfAvm2Record {
 		var ctx = rt.uiContext;
 		if (ctx != null && ctx.sharedObjects.exists(name)) return ctx.sharedObjects.get(name);
-		var so = new SwfAvm2SharedObject(rt,filePath(name,ctx == null ? null : ctx.sharedObjectDirectory));
+		var resources = ctx == null
+			? SwfAvm2HostCapabilities.fallback().resources
+			: ctx.capabilities.resources;
+		var so = new SwfAvm2SharedObject(rt,filePath(name,ctx == null ? null : ctx.sharedObjectDirectory),resources);
 		if (ctx != null) ctx.sharedObjects.set(name,so);
 		return so;
 	}
 
-	function new(rt:SwfAvm2Runtime,file:String) {
+	function new(rt:SwfAvm2Runtime,file:String,resources:SwfAvm2ResourceHost) {
 		super();
 		path = file;
+		this.resources = resources;
 		tagTypes(["SharedObject","flash.net.SharedObject"]);
-		#if sys
 		try {
-			if (!sys.FileSystem.exists(path) && sys.FileSystem.exists(path+".previous") && !sys.FileSystem.isDirectory(path+".previous"))
-				sys.FileSystem.rename(path+".previous",path);
-			if (sys.FileSystem.exists(path) && !sys.FileSystem.isDirectory(path)) {
-				var old = Std.downcast(SwfAvm2Json.parse(sys.io.File.getContent(path)),SwfAvm2Record);
+			if (!resources.exists(path) && resources.exists(path+".previous") && !resources.isDirectory(path+".previous"))
+				resources.moveFile(path+".previous",path);
+			if (resources.exists(path) && !resources.isDirectory(path)) {
+				var old = Std.downcast(SwfAvm2Json.parse(resources.readText(path)),SwfAvm2Record);
 				if (old != null) for (k => v in old.values) if (k != SwfAvm2Record.TYPES_TAG) data.values.set(k,v);
 			}
 		} catch (err:Dynamic) trace("SharedObject read failed "+Std.string(err));
-		#end
 		values.set("data",data);
 		for (key in ["connect","send"]) values.set(key,new SwfAvm2Function(rt,null,null,_ -> {
 			rt.throwAvmError("Error","Remote operation on a local SharedObject",2126);
@@ -107,11 +109,7 @@ class SwfAvm2SharedObject extends SwfAvm2Record {
 	}
 
 	function erase():Bool {
-		#if sys
-		try {
-			if (sys.FileSystem.exists(path) && !sys.FileSystem.isDirectory(path)) sys.FileSystem.deleteFile(path);
-		} catch (_:Dynamic) return false;
-		#end
+		if (!resources.deleteFile(path)) return false;
 		dirty.clear();
 		data.values.clear();
 		written = false;
@@ -119,28 +117,14 @@ class SwfAvm2SharedObject extends SwfAvm2Record {
 	}
 
 	function flush():String {
-		#if sys
 		try {
-			var dir = haxe.io.Path.directory(path);
-			if (!sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
 			var json = SwfAvm2Json.stringify(data,2);
-			var tmp = path+".tmp", backup = path+".previous";
-			sys.io.File.saveContent(tmp,json);
-			if (sys.FileSystem.exists(path)) {
-				// HashLink on Windows cannot rename over an existing file.
-				if (sys.FileSystem.isDirectory(path) || sys.FileSystem.exists(backup)) return "pending";
-				sys.FileSystem.rename(path,backup);
-				try sys.FileSystem.rename(tmp,path) catch (e:Dynamic) {
-					sys.FileSystem.rename(backup,path);
-					throw e;
-				}
-				sys.FileSystem.deleteFile(backup);
-			} else sys.FileSystem.rename(tmp,path);
-			dirty.clear();
-			written = true;
-			return "flushed";
+			if (resources.writeTextAtomic(path,json)) {
+				dirty.clear();
+				written = true;
+				return "flushed";
+			}
 		} catch (err:Dynamic) trace("SharedObject write failed "+Std.string(err));
-		#end
 		return "pending";
 	}
 }

@@ -32,7 +32,7 @@ class SwfAvm2TextLines {
 
 	function width(start:Int, end:Int):Float {
 		if (start >= end) return 0;
-		if (measure == null) measure = peer.ctx.backend.createText();
+		if (measure == null) measure = peer.ctx.createDisplayText();
 		measure.fontSize = size;
 		measure.wordWrap = false;
 		measure.text = text.substring(start,end);

@@ -3,7 +3,6 @@
 import display.Affine2D;
 import display.DisplayPoint;
 import display.IDisplayBackend;
-import display.IDisplayMeshBackend;
 import display.IDisplayMeshBackend.MeshBatch;
 import display.IDisplayMeshBackend.MeshVertex;
 import display.IDisplayNode;
@@ -15,7 +14,6 @@ import display.filter.ColorMatrix.ColorMatrixOps;
 import display.ui.IDisplayText;
 import haxe.ds.ObjectMap;
 import haxe.io.Bytes;
-import tools.AssetPaths;
 import swf.SwfBitmapDecoder.SwfBitmapData;
 import swf.SwfLoader;
 import swf.SwfModel.SwfMovie;
@@ -152,7 +150,7 @@ class SwfAvm2UiContext {
 	public final runtime:SwfAvm2Runtime;
 	public final backend:IDisplayBackend;
 	public final tileFactory:IDisplayTileFactory;
-	public final meshBackend:Null<IDisplayMeshBackend>;
+	public final displayHost:swf.SwfDisplayHost;
 	public final stageRoot:IDisplayObject;
 	public final currentDomain:SwfAvm2Domain;
 	public final domainByRecord:ObjectMap<SwfAvm2Record, SwfAvm2Domain> = new ObjectMap();
@@ -260,7 +258,7 @@ class SwfAvm2UiContext {
 		if (cur <= 1) {
 			managedTileRefs.remove(key);
 			managedTilesByKey.remove(key);
-			tileFactory.disposeTile(tile);
+			disposeDisplayTile(tile);
 		} else {
 			managedTileRefs.set(key, cur - 1);
 		}
@@ -273,15 +271,26 @@ class SwfAvm2UiContext {
 	var lastMouseX:Float = -1.0;
 	var lastMouseY:Float = -1.0;
 
-	public function new(runtime:SwfAvm2Runtime, backend:IDisplayBackend, tileFactory:IDisplayTileFactory, stageRoot:IDisplayObject,
-			readBytes:String->Null<Bytes>, ?capabilities:SwfAvm2HostCapabilities) {
+	public function new(runtime:SwfAvm2Runtime, ?backend:IDisplayBackend, ?tileFactory:IDisplayTileFactory,
+			?stageRoot:IDisplayObject, ?readBytes:String->Null<Bytes>, ?capabilities:SwfAvm2HostCapabilities) {
 		this.runtime = runtime;
-		this.backend = backend;
-		this.tileFactory = tileFactory;
-		this.meshBackend = Std.isOfType(backend, IDisplayMeshBackend) ? cast backend : null;
-		this.stageRoot = stageRoot;
+		var activeBackend = backend == null ? new display.backend.memory.MemoryDisplayBackend() : backend;
+		var activeTileFactory = tileFactory == null ? activeBackend.createTileFactory() : tileFactory;
+		if (activeTileFactory == null) {
+			var memoryBackend = new display.backend.memory.MemoryDisplayBackend();
+			activeTileFactory = memoryBackend.createTileFactory();
+		}
+		var activeStageRoot = stageRoot == null ? activeBackend.createRoot() : stageRoot;
+		this.backend = activeBackend;
+		this.tileFactory = activeTileFactory;
+		this.stageRoot = activeStageRoot;
 		this.readBytes = readBytes;
-		this.capabilities = capabilities != null ? capabilities : SwfAvm2HostCapabilities.fallback(readBytes);
+		this.capabilities = capabilities != null ? capabilities : SwfAvm2HostCapabilities.fallback(readBytes, activeBackend, activeTileFactory);
+		if (this.capabilities.resources == null)
+			this.capabilities.resources = SwfAvm2HostCapabilities.fallback(readBytes).resources;
+		if (this.capabilities.display == null)
+			this.capabilities.display = SwfAvm2HostCapabilities.legacyDisplay(activeBackend, activeTileFactory);
+		this.displayHost = this.capabilities.display;
 		if (sharedObjectDirectory == null && this.capabilities.resources != null)
 			sharedObjectDirectory = this.capabilities.resources.savesDirectory();
 
@@ -290,7 +299,7 @@ class SwfAvm2UiContext {
 		domainByRecord.set(rootRec, this.currentDomain);
 
 		if (runtime.movie != null) {
-			var masterAssets = new SwfVisualAssets(runtime.movie, backend, tileFactory);
+			var masterAssets = new SwfVisualAssets(runtime.movie, displayHost);
 			masterAssets.preloadAll();
 			movieAssets.set(runtime.movie, masterAssets);
 			for (u in 0...runtime.module.units.length) {
@@ -306,12 +315,49 @@ class SwfAvm2UiContext {
 		stageObj.uiPeer = stgPeer;
 	}
 
+	public inline function createDisplayRoot(?parent:IDisplayObject):IDisplayObject {
+		return capabilities.display != null ? capabilities.display.createRoot(parent) : backend.createRoot(parent);
+	}
+
+	public inline function createDisplayImage(?tile:IDisplayTile, ?parent:IDisplayObject):IImage {
+		return capabilities.display != null ? capabilities.display.createImage(tile, parent) : backend.createImage(tile, parent);
+	}
+
+	public inline function createDisplayText(?parent:IDisplayObject):IDisplayText {
+		return capabilities.display != null ? capabilities.display.createText(parent) : backend.createText(parent);
+	}
+
+	public inline function createDisplayRgba(width:Int, height:Int, bytes:Bytes, x:Float, y:Float,
+			?displayWidth:Float, ?displayHeight:Float):IDisplayTile {
+		return capabilities.display != null
+			? capabilities.display.createRgba(width, height, bytes, x, y, displayWidth, displayHeight)
+			: tileFactory.createRgba(width, height, bytes, x, y, displayWidth, displayHeight);
+	}
+
+	public inline function disposeDisplayTile(tile:IDisplayTile):Void {
+		if (capabilities.display != null)
+			capabilities.display.disposeTile(tile);
+		else
+			tileFactory.disposeTile(tile);
+	}
+
+	public inline function decodeDisplayImage(bytes:Bytes):Null<display.RasterImage> {
+		return capabilities.display != null ? capabilities.display.decodeImage(bytes) : backend.decodeImage(bytes);
+	}
+
+	public inline function swapDisplayDepth(a:IDisplayNode, b:IDisplayNode):Void {
+		if (capabilities.display != null)
+			capabilities.display.zSwap(a, b);
+		else
+			backend.zSwap(a, b);
+	}
+
 	public static inline function stripUrlQueryAndHash(rawUrl:String):String {
-		return AssetPaths.stripQueryAndHash(rawUrl);
+		return SwfAvm2ResourcePaths.stripQueryAndHash(rawUrl);
 	}
 
 	public function normalizeAssetPath(rawUrl:String):String {
-		return capabilities.resources != null ? capabilities.resources.normalizePath(rawUrl) : AssetPaths.normalize(rawUrl);
+		return capabilities.resources.normalizePath(rawUrl);
 	}
 
 	public function loadResourceBytes(rawUrl:String):Null<Bytes> {
@@ -483,7 +529,7 @@ class SwfAvm2UiContext {
 		var rootObj:Null<SwfAvm2Object> = null;
 		if (useTimelineClip) {
 			var assets = movieAssets.get(m);
-			var clip = new SwfMovieClipInstance(m, backend, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, true);
+			var clip = new SwfMovieClipInstance(m, backend, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, true, null, displayHost);
 			rootObj = @:privateAccess runtime.materializeClipPeer(clip);
 			if (rootObj != null) {
 				documentRoot = rootObj;
@@ -502,7 +548,7 @@ class SwfAvm2UiContext {
 			rootObj = runtime.instantiateClassInfo(cls, []);
 		if (rootObj == null) {
 			var assets = movieAssets.get(m);
-			var clip = new SwfMovieClipInstance(m, backend, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, false);
+			var clip = new SwfMovieClipInstance(m, backend, assets != null ? assets.createLeaf : null, null, null, null, runtime, 0, null, false, null, displayHost);
 			rootObj = runtime.objectFor(clip);
 		}
 		if (rootObj != null) {
@@ -521,7 +567,7 @@ class SwfAvm2UiContext {
 	public function loadBranchSwfBytes(bytes:Bytes, targetDomain:SwfAvm2Domain, ownsDomain:Bool = true):LoadedBranchSwf {
 		var subMovie = SwfLoader.load(bytes);
 		// Lazy on-demand asset creation for UI branch SWFs: avoids upfront decoding of 600+ bitmaps/shapes (~240 MB VRAM)
-		var subAssets = new SwfVisualAssets(subMovie, backend, tileFactory);
+		var subAssets = new SwfVisualAssets(subMovie, displayHost);
 		movieAssets.set(subMovie, subAssets);
 
 		var appended = runtime.module.appendMovie(subMovie);
@@ -613,10 +659,10 @@ class SwfAvm2UiContext {
 
 		var rootClip:SwfMovieClipInstance = null;
 		try {
-			rootClip = new SwfMovieClipInstance(subMovie, backend, subAssets.createLeaf, null, null, null, runtime, 0, null, false);
+			rootClip = new SwfMovieClipInstance(subMovie, backend, subAssets.createLeaf, null, null, null, runtime, 0, null, false, null, displayHost);
 		} catch (clipErr:Dynamic) {
 			trace('[AVM2 Loader] Warning: branch SWF root timeline init failed (${Std.string(clipErr)}), falling back to symbol-only container');
-			rootClip = new SwfMovieClipInstance(subMovie, backend, subAssets.createLeaf, [], null, null, runtime, 0, null, false);
+			rootClip = new SwfMovieClipInstance(subMovie, backend, subAssets.createLeaf, [], null, null, runtime, 0, null, false, null, displayHost);
 		}
 		var rootPeer = runtime.objectFor(rootClip);
 		var handle:LoadedBranchSwf = {
@@ -1003,7 +1049,7 @@ class SwfAvm2UiContext {
 		var assets = movieAssets.get(ownerMovie);
 		switch (symbol.definition) {
 			case TClip(_, _, _), TButton(_, _, _):
-				var clip = SwfMovieClipInstance.fromSymbol(ownerMovie, symbol.characterId, backend, assets != null ? assets.createLeaf : null, runtime, true);
+				var clip = SwfMovieClipInstance.fromSymbol(ownerMovie, symbol.characterId, backend, assets != null ? assets.createLeaf : null, runtime, true, displayHost);
 				peer.clip = clip;
 				@:privateAccess runtime.bindExistingPeerToClip(clip, peer);
 				var uiPeer = SwfAvm2UiPeer.ensure(this, peer, PK_CONTAINER);
@@ -1600,10 +1646,10 @@ class SwfAvm2UiPeer {
 		} else if (kind == PK_CONTAINER || kind == PK_DISPLAY || kind == PK_BITMAP || kind == PK_TEXT || kind == PK_LOADER) {
 			this.useFastUiTransform = true;
 			if (ctx != null) {
-				this.containerNode = ctx.backend.createRoot();
+				this.containerNode = ctx.createDisplayRoot();
 				this.ownsContainerNode = this.containerNode != null;
 			if (kind == PK_TEXT) {
-				this.displayText = ctx.backend.createText(this.containerNode);
+				this.displayText = ctx.createDisplayText(this.containerNode);
 				if (this.displayText != null) {
 					this.displayText.fieldWidth = 100.0;
 					this.displayText.fieldHeight = 24.0;
@@ -1611,7 +1657,7 @@ class SwfAvm2UiPeer {
 					this.displayText.textColor = 0xFFFFFF;
 				}
 				} else if (kind == PK_BITMAP) {
-					this.bitmapImage = ctx.backend.createImage(null, this.containerNode);
+					this.bitmapImage = ctx.createDisplayImage(null, this.containerNode);
 				}
 			}
 		}
@@ -1653,10 +1699,10 @@ class SwfAvm2UiPeer {
 			_methodCache.clear();
 		if (owner.clip == null && this.containerNode == null && this.leafNode == null
 			&& (kind == PK_CONTAINER || kind == PK_DISPLAY || kind == PK_BITMAP || kind == PK_TEXT || kind == PK_LOADER)) {
-			this.containerNode = newCtx.backend.createRoot();
+			this.containerNode = newCtx.createDisplayRoot();
 			this.ownsContainerNode = this.containerNode != null;
 			if (kind == PK_TEXT) {
-				this.displayText = newCtx.backend.createText(this.containerNode);
+				this.displayText = newCtx.createDisplayText(this.containerNode);
 				if (this.displayText != null) {
 					this.displayText.fieldWidth = 100.0;
 					this.displayText.fieldHeight = 24.0;
@@ -1664,7 +1710,7 @@ class SwfAvm2UiPeer {
 					this.displayText.textColor = 0xFFFFFF;
 				}
 			} else if (kind == PK_BITMAP) {
-				this.bitmapImage = newCtx.backend.createImage(null, this.containerNode);
+				this.bitmapImage = newCtx.createDisplayImage(null, this.containerNode);
 			}
 		}
 		if (useFastUiTransform && uiTransformDirty && !inDirtyTransforms) {
@@ -1857,7 +1903,7 @@ class SwfAvm2UiPeer {
 		if ((bmdTile == null || bmdTileDirty) && bmdRgba != null && bmdWidth > 0 && bmdHeight > 0) {
 			if (bmdTile != null)
 				ctx.releaseManagedTile(bmdTile);
-			bmdTile = ctx.tileFactory.createRgba(bmdWidth, bmdHeight, bmdRgba, 0, 0, bmdWidth, bmdHeight);
+			bmdTile = ctx.createDisplayRgba(bmdWidth, bmdHeight, bmdRgba, 0, 0, bmdWidth, bmdHeight);
 			ctx.registerManagedTile(bmdTile);
 			bmdTileDirty = false;
 		}
@@ -1901,7 +1947,7 @@ class SwfAvm2UiPeer {
 				ctx.releaseManagedTile(prevTile);
 		}
 		if (bitmapImage == null)
-			bitmapImage = ctx.backend.createImage(tile, containerNode);
+			bitmapImage = ctx.createDisplayImage(tile, containerNode);
 		else
 			bitmapImage.setTile(tile);
 		if (bitmapImage != null)
@@ -1909,7 +1955,7 @@ class SwfAvm2UiPeer {
 		if (bmdPeer != null && bmdPeer.bmdDrawnText != null && bmdPeer.bmdDrawnText.text != "") {
 			var dt = bmdPeer.bmdDrawnText;
 			if (bitmapOverlayText == null)
-				bitmapOverlayText = ctx.backend.createText(containerNode);
+				bitmapOverlayText = ctx.createDisplayText(containerNode);
 			if (bitmapOverlayText != null) {
 				bitmapOverlayText.fontSize = dt.size;
 				bitmapOverlayText.textColor = dt.color;
@@ -2677,10 +2723,11 @@ class SwfAvm2UiPeer {
 			graphicsMeshNode = null;
 		}
 		var gSrc = graphicsObj != null && graphicsObj.uiPeer != null ? graphicsObj.uiPeer : this;
-		if (gSrc.graphicsBatches.length == 0 || ctx.meshBackend == null)
+		if (gSrc.graphicsBatches.length == 0 || ctx.displayHost == null)
 			return;
-		graphicsMeshNode = ctx.meshBackend.createMesh(gSrc.graphicsBatches);
-		containerNode.addChildAt(graphicsMeshNode, 0);
+		graphicsMeshNode = ctx.displayHost.createMesh(gSrc.graphicsBatches);
+		if (graphicsMeshNode != null)
+			containerNode.addChildAt(graphicsMeshNode, 0);
 	}
 
 	function expandGfxBounds(x:Float, y:Float, w:Float, h:Float):Void {
@@ -4058,9 +4105,9 @@ class SwfAvm2UiPeer {
 								children[ib] = a;
 								if (ctx != null) {
 									if (ia < ib)
-										ctx.backend.zSwap(displayNodeOf(a), displayNodeOf(b));
+										ctx.swapDisplayDepth(displayNodeOf(a), displayNodeOf(b));
 									else
-										ctx.backend.zSwap(displayNodeOf(b), displayNodeOf(a));
+										ctx.swapDisplayDepth(displayNodeOf(b), displayNodeOf(a));
 								}
 							}
 						}
@@ -4078,9 +4125,9 @@ class SwfAvm2UiPeer {
 								children[i1] = a;
 								if (ctx != null) {
 									if (i0 < i1)
-										ctx.backend.zSwap(displayNodeOf(a), displayNodeOf(b));
+										ctx.swapDisplayDepth(displayNodeOf(a), displayNodeOf(b));
 									else
-										ctx.backend.zSwap(displayNodeOf(b), displayNodeOf(a));
+										ctx.swapDisplayDepth(displayNodeOf(b), displayNodeOf(a));
 								}
 							}
 						}
@@ -4614,7 +4661,7 @@ class SwfAvm2UiPeer {
 						addChild(loaded.rootPeer);
 					}
 				} else {
-					var decoded = ctx.backend.decodeImage(rawBytes);
+					var decoded = ctx.decodeDisplayImage(rawBytes);
 					var w = decoded != null ? decoded.width : 32;
 					var h = decoded != null ? decoded.height : 32;
 					var rgba = decoded != null ? decoded.rgba : Bytes.alloc(w * h * 4);

@@ -42,8 +42,24 @@ Keep in Here_We_Are:
 
 The first extraction still carries the display contract types and the memory
 display backend so the standalone benchmark can run without Heaps. `format`
-remains an external Haxe dependency. Asset path handling has a fallback for
-the current project layout and is being replaced by the resource capability
-callbacks. The concrete Heaps renderer and battle bridge are not part of this
-repository.
+remains an external Haxe dependency. The runtime provides platform-neutral
+path and persistence fallbacks. Project-specific resource conventions are
+injected through the resource capability callbacks. The concrete Heaps
+renderer and battle bridge are not part of this repository.
 
+## Current migration status
+
+- The desktop, Windows HL/C, Android HL/C, Flash comparison, direct-runtime,
+  JIT coverage, and stability/security HXMLs in Here_We_Are put this
+  repository's source classpath after the project source classpath. Haxe uses
+  the later path when resolving duplicate generic runtime modules.
+- Here_We_Are injects its resource normalization, asset reads, save directory,
+  and legacy display adapter into `SwfAvm2HostCapabilities`.
+- `SwfVisualAssets` and AVM2-created timeline clips consume `SwfDisplayHost`.
+  Existing display backend constructors remain supported by an adapter.
+- SharedObject file operations are routed through the resource host.
+- Generic source copies are still present in Here_We_Are for a rollback path.
+  They should be removed after the platform and battle integration suites have
+  passed against the external classpath.
+- Media callbacks, snapshot resource-identity restoration, complete test
+  ownership, and CI remain open migration work.
