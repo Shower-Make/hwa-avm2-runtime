@@ -1,0 +1,6 @@
+-cp src
+-cp testing
+-lib format
+-D analyzer-optimize
+-main SwfDirectRuntimeJitTest
+-hl testing/swf-direct-runtime-jit.hl

@@ -1,0 +1,10 @@
+﻿*.hl
+*.hdll
+*.obj
+*.lib
+*.exp
+bin/
+dump/
+.DS_Store
+Thumbs.db
+*.swp

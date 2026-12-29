@@ -1,0 +1,6 @@
+-cp src
+-cp testing
+-lib format
+-D analyzer-optimize
+-main SwfAvm2StabilitySecurityAudit
+-hl testing/swf-avm2-stability-security-audit.hl
