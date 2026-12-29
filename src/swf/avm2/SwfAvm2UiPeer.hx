@@ -163,6 +163,7 @@ class SwfAvm2UiContext {
 	public final sharedObjects:Map<String, SwfAvm2Record> = new Map();
 
 	public var readBytes:String->Null<Bytes>;
+	public final capabilities:SwfAvm2HostCapabilities;
 	public var onPlayPcm:Null<(SwfAvm2Pcm, Float, Int, Float)->Null<Void->Void>>;
 	public var onDeviceFont:Null<(String,String)->Bool>;
 	public var onMultiChannelAudio:Null<String->Bool>;
@@ -273,13 +274,16 @@ class SwfAvm2UiContext {
 	var lastMouseY:Float = -1.0;
 
 	public function new(runtime:SwfAvm2Runtime, backend:IDisplayBackend, tileFactory:IDisplayTileFactory, stageRoot:IDisplayObject,
-			readBytes:String->Null<Bytes>) {
+			readBytes:String->Null<Bytes>, ?capabilities:SwfAvm2HostCapabilities) {
 		this.runtime = runtime;
 		this.backend = backend;
 		this.tileFactory = tileFactory;
 		this.meshBackend = Std.isOfType(backend, IDisplayMeshBackend) ? cast backend : null;
 		this.stageRoot = stageRoot;
 		this.readBytes = readBytes;
+		this.capabilities = capabilities != null ? capabilities : SwfAvm2HostCapabilities.fallback(readBytes);
+		if (sharedObjectDirectory == null && this.capabilities.resources != null)
+			sharedObjectDirectory = this.capabilities.resources.savesDirectory();
 
 		var rootRec = runtime.applicationDomainObject();
 		this.currentDomain = new SwfAvm2Domain(runtime, null, rootRec);
@@ -307,19 +311,19 @@ class SwfAvm2UiContext {
 	}
 
 	public function normalizeAssetPath(rawUrl:String):String {
-		return AssetPaths.normalize(rawUrl);
+		return capabilities.resources != null ? capabilities.resources.normalizePath(rawUrl) : AssetPaths.normalize(rawUrl);
 	}
 
 	public function loadResourceBytes(rawUrl:String):Null<Bytes> {
-		if (readBytes == null || rawUrl == null || rawUrl == "")
+		if (rawUrl == null || rawUrl == "")
 			return null;
 		var norm = normalizeAssetPath(rawUrl);
-		var b = readBytes(norm);
+		var b = capabilities.resources != null ? capabilities.resources.readBytes(norm) : (readBytes == null ? null : readBytes(norm));
 		if (b != null)
 			return b;
 		var cleanRaw = stripUrlQueryAndHash(rawUrl);
 		if (cleanRaw != norm)
-			return readBytes(cleanRaw);
+			return capabilities.resources != null ? capabilities.resources.readBytes(cleanRaw) : (readBytes == null ? null : readBytes(cleanRaw));
 		return null;
 	}
 
@@ -3862,8 +3866,12 @@ class SwfAvm2UiPeer {
 						var st = args != null && args.length > 2 ? Std.downcast(args[2], SwfAvm2Record) : null;
 						var vol = st != null ? dynNumOr(st.values.get("volume"), 1.0) : 1.0;
 						var stopHandle:Null<Void->Void> = null;
-						if (ctx != null && pcm != null && ctx.onPlayPcm != null)
+						if (ctx != null && pcm != null && ctx.capabilities.media != null)
+							stopHandle = ctx.capabilities.media.playPcm(pcm, args.length > 0 ? SwfAvm2Builtins.toNumber(args[0]) : 0., loops, vol);
+						else if (ctx != null && pcm != null && ctx.onPlayPcm != null)
 							stopHandle = ctx.onPlayPcm(pcm, args.length > 0 ? SwfAvm2Builtins.toNumber(args[0]) : 0., loops, vol);
+						else if (ctx != null && soundUrl != "" && ctx.capabilities.media != null)
+							stopHandle = ctx.capabilities.media.playSound(ctx.normalizeAssetPath(soundUrl), loops, vol);
 						else if (ctx != null && ctx.onPlaySound != null && soundUrl != "")
 							stopHandle = ctx.onPlaySound(ctx.normalizeAssetPath(soundUrl), loops, vol);
 						var chObj = @:privateAccess rt.allocateObject(null, null, "flash.media.SoundChannel", null, false);

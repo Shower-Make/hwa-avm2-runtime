@@ -34,7 +34,10 @@ class SwfAvm2MediaDevices {
 		obj.setDynPropBoxed("deblocking", 0);
 		obj.setDynPropBoxed("smoothing", false);
 		obj.setDynPropBoxed("attachNetStream", new SwfAvm2Function(rt, obj, null, args -> {
-			obj.setDynPropBoxed("__stream", args != null && args.length > 0 ? args[0] : null);
+			var stream = args != null && args.length > 0 ? args[0] : null;
+			obj.setDynPropBoxed("__stream", stream);
+			if (rt.uiContext != null && rt.uiContext.capabilities.video != null)
+				rt.uiContext.capabilities.video.attachStream(p, stream);
 			return null;
 		}));
 		obj.setDynPropBoxed("attachCamera", new SwfAvm2Function(rt, obj, null, args -> {
@@ -49,6 +52,8 @@ class SwfAvm2MediaDevices {
 		obj.setDynPropBoxed("clear", new SwfAvm2Function(rt, obj, null, _ -> {
 			obj.setDynPropBoxed("__stream", null);
 			obj.setDynPropBoxed("__camera", null);
+			if (rt.uiContext != null && rt.uiContext.capabilities.video != null)
+				rt.uiContext.capabilities.video.clearStream(p);
 			return null;
 		}));
 	}
@@ -61,7 +66,10 @@ class SwfAvm2MediaDevices {
 		obj.setDynPropBoxed("videoHeight", 0);
 		obj.setDynPropBoxed("depth", 0);
 		obj.setDynPropBoxed("attachNetStream", new SwfAvm2Function(rt, obj, null, args -> {
-			obj.setDynPropBoxed("__stream", args != null && args.length > 0 ? args[0] : null);
+			var stream = args != null && args.length > 0 ? args[0] : null;
+			obj.setDynPropBoxed("__stream", stream);
+			if (rt.uiContext != null && rt.uiContext.capabilities.video != null)
+				rt.uiContext.capabilities.video.attachStream(p, stream);
 			return null;
 		}));
 		obj.setDynPropBoxed("attachCamera", new SwfAvm2Function(rt, obj, null, args -> {
@@ -69,7 +77,10 @@ class SwfAvm2MediaDevices {
 			return null;
 		}));
 		obj.setDynPropBoxed("attachAVStream", new SwfAvm2Function(rt, obj, null, args -> {
-			obj.setDynPropBoxed("__avStream", args != null && args.length > 0 ? args[0] : null);
+			var stream = args != null && args.length > 0 ? args[0] : null;
+			obj.setDynPropBoxed("__avStream", stream);
+			if (rt.uiContext != null && rt.uiContext.capabilities.video != null)
+				rt.uiContext.capabilities.video.attachStream(p, stream);
 			return null;
 		}));
 	}

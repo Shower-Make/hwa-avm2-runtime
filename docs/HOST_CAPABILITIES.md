@@ -23,6 +23,10 @@ filesystem.
 - Network and filesystem access
 - Clock, input, and platform notification sources
 
+The initial callback boundary is `SwfAvm2HostCapabilities`. Its resource,
+media, font, and video callbacks are optional. Existing callback fields remain
+compatible while projects migrate to the capability object.
+
 ## Fallback rules
 
 The runtime must remain usable without a host implementation. Pure memory

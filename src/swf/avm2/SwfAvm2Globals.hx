@@ -191,7 +191,10 @@ class SwfAvm2Globals {
 
 	@:avm2Static("flash.media.SoundMixer.stopAll")
 	public static function stopAll(rt:SwfAvm2Runtime, _:Array<Dynamic>):Dynamic {
-		if (rt != null && rt.uiContext != null && rt.uiContext.onStopAllSounds != null) rt.uiContext.onStopAllSounds();
+		if (rt != null && rt.uiContext != null && rt.uiContext.capabilities.media != null)
+			rt.uiContext.capabilities.media.stopAllSounds();
+		else if (rt != null && rt.uiContext != null && rt.uiContext.onStopAllSounds != null)
+			rt.uiContext.onStopAllSounds();
 		return null;
 	}
 

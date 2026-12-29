@@ -63,7 +63,10 @@ class SwfAvm2FontTools {
 	static function device(rt:SwfAvm2Runtime,name:String,style:String):Bool {
 		if (!["regular","bold","italic","boldItalic"].contains(style)) return false;
 		if (["_sans","_serif","_typewriter"].contains(name)) return true;
-		return rt.uiContext != null && rt.uiContext.onDeviceFont != null && rt.uiContext.onDeviceFont(name,style);
+		if (rt.uiContext == null) return false;
+		if (rt.uiContext.capabilities.fonts != null)
+			return rt.uiContext.capabilities.fonts.hasDeviceFont(name, style);
+		return rt.uiContext.onDeviceFont != null && rt.uiContext.onDeviceFont(name, style);
 	}
 
 	static function fontStyle(a:Array<Dynamic>):String {
