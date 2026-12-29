@@ -14,4 +14,4 @@ Here_We_Are remains responsible for battle logic, GGPO orchestration, game-speci
 
 ## Status
 
-This repository starts from the 2026-12-29 Phase 3 baseline. The extraction is being completed incrementally while preserving behavior and benchmark reproducibility.
+This repository starts from the 2026-12-29 Phase 3 baseline. The extraction is being completed incrementally while preserving behavior and benchmark reproducibility. The standalone Flash comparison HXML compiles and runs locally with the Windows SLJIT backend.

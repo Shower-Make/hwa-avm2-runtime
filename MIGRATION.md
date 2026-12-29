@@ -3,7 +3,7 @@
 ## Runtime policy
 
 - Full AVM2 JIT is the default execution policy.
-- Remove the the old mixed-JIT compile-time feature switch from runtime behavior.
+- Remove the old mixed-JIT compile-time feature switch from runtime behavior.
 - Keep runtime-only diagnostic controls so interpreter/JIT differential tests remain possible.
 - Preserve platform capability checks only where native executable memory or backend availability genuinely requires them.
 
@@ -37,4 +37,13 @@ Keep in Here_We_Are:
 5. Move whole-VM snapshot ownership and define host-resource snapshot hooks.
 6. Point Here_We_Are at the extracted runtime and remove duplicate generic sources.
 7. Run local Flash 23/35 comparison and rollback/security regression suites from the standalone repository.
+
+## Temporary compatibility dependencies
+
+The first extraction still carries the display contract types and the memory
+display backend so the standalone benchmark can run without Heaps. `format`
+remains an external Haxe dependency. Asset path handling has a fallback for
+the current project layout and is being replaced by the resource capability
+callbacks. The concrete Heaps renderer and battle bridge are not part of this
+repository.
 
