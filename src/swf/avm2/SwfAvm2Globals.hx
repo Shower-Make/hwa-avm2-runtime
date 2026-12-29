@@ -193,8 +193,6 @@ class SwfAvm2Globals {
 	public static function stopAll(rt:SwfAvm2Runtime, _:Array<Dynamic>):Dynamic {
 		if (rt != null && rt.uiContext != null && rt.uiContext.capabilities.media != null)
 			rt.uiContext.capabilities.media.stopAllSounds();
-		else if (rt != null && rt.uiContext != null && rt.uiContext.onStopAllSounds != null)
-			rt.uiContext.onStopAllSounds();
 		return null;
 	}
 

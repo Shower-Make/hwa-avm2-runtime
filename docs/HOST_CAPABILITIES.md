@@ -35,6 +35,11 @@ save-directory lookup, file metadata, deletion, moves, and atomic text writes.
 The default local implementation is platform-neutral at the API boundary.
 Projects may inject their own asset lookup and persistence rules.
 
+The media capability owns PCM playback, path-based playback, global stop, and
+the optional multi-channel-audio capability query. Device-font queries use the
+font capability. The former UI-context callbacks for these operations have
+been retired.
+
 ## Fallback rules
 
 The runtime must remain usable without a host implementation. Pure memory
@@ -45,7 +50,8 @@ path used by a connected host.
 
 ## Snapshot rules
 
-The VM snapshot contains AVM2-visible state and host resource identities. It
-does not serialize GPU objects, device handles, windows, or decoder internals.
-The host receives restore callbacks and recreates those resources from the
-identities it owns.
+The snapshot contract is to store AVM2-visible state and stable host resource
+identities while excluding GPU objects, device handles, windows, and decoder
+internals. The existing `SVHostToken` value and host capture/restore callbacks
+provide the initial identity mechanism. A dedicated, versioned host-resource
+schema and restore lifecycle remain migration work.

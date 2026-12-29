@@ -78,8 +78,10 @@ Run the standalone Windows SLJIT build, Flash 23/35 comparison, JIT differential
 
 - `SwfAvm2UiContext` still exposes `IDisplayBackend`, `IDisplayTileFactory`, and `stageRoot` directly.
 - `SwfVisualAssets` still consumes the legacy display backend contracts.
-- `SwfAvm2SharedObject` and resource fallback still reference `tools.AssetPaths`.
-- Legacy audio callbacks remain alongside the new media capability.
+- `SwfAvm2SharedObject` now uses the resource capability. No runtime
+  `tools.AssetPaths` dependency remains on this path.
+- Media playback, device-font lookup, and multi-channel capability queries now
+  use `SwfAvm2HostCapabilities`. Legacy UI-context callbacks were removed.
 - The standalone repository carries display contract types and a memory display backend for headless tests.
 
 These are migration aids and should be removed only after the equivalent host-capability path is exercised by both the standalone tests and Here_We_Are.
@@ -104,6 +106,11 @@ These are migration aids and should be removed only after the equivalent host-ca
 - Verified desktop HL and Windows HL/C compilation, Flash comparison checksums,
   headless capability smoke, direct-runtime JIT/snapshot regression, JIT
   differential coverage, and stability/security soak.
+- Removed the duplicate `onPlayPcm`, `onPlaySound`, `onStopAllSounds`,
+  `onDeviceFont`, and `onMultiChannelAudio` fields from the UI context.
+- Verified the updated host paths with the Native API suite in `off`, `on`, and
+  `mixed` modes and the Launch API suite in all three modes. The Launch API
+  fixture covered PCM playback, pixels, HTTP AMF, RTMP, and remote SharedObject.
 
 The generic source copies in Here_We_Are are intentionally still present for
 rollback safety. The battle-integrated whole-VM rollback test also remains in

@@ -162,14 +162,9 @@ class SwfAvm2UiContext {
 
 	public var readBytes:String->Null<Bytes>;
 	public final capabilities:SwfAvm2HostCapabilities;
-	public var onPlayPcm:Null<(SwfAvm2Pcm, Float, Int, Float)->Null<Void->Void>>;
-	public var onDeviceFont:Null<(String,String)->Bool>;
-	public var onMultiChannelAudio:Null<String->Bool>;
 	public var onRequestSoftKeyboard:Null<SwfAvm2Object->Bool>;
 	public var keyboardStateAccessible = false;
 	var documentRoot:Null<SwfAvm2Object>;
-	public var onPlaySound:Null<(String, Int, Float)->Null<Void->Void>> = null;
-	public var onStopAllSounds:Null<Void->Void> = null;
 	public var isDisposed(default, null):Bool = false;
 	final activeBranches:Array<LoadedBranchSwf> = [];
 	final detachedBranches:Array<LoadedBranchSwf> = [];
@@ -978,9 +973,6 @@ class SwfAvm2UiContext {
 		enterFramePeers.resize(0);
 		queries.clear();
 		documentRoot = null;
-		onPlayPcm = null;
-		onDeviceFont = null;
-		onMultiChannelAudio = null;
 		onRequestSoftKeyboard = null;
 
 		stageFocus = null;
@@ -3915,12 +3907,8 @@ class SwfAvm2UiPeer {
 						var stopHandle:Null<Void->Void> = null;
 						if (ctx != null && pcm != null && ctx.capabilities.media != null)
 							stopHandle = ctx.capabilities.media.playPcm(pcm, args.length > 0 ? SwfAvm2Builtins.toNumber(args[0]) : 0., loops, vol);
-						else if (ctx != null && pcm != null && ctx.onPlayPcm != null)
-							stopHandle = ctx.onPlayPcm(pcm, args.length > 0 ? SwfAvm2Builtins.toNumber(args[0]) : 0., loops, vol);
 						else if (ctx != null && soundUrl != "" && ctx.capabilities.media != null)
 							stopHandle = ctx.capabilities.media.playSound(ctx.normalizeAssetPath(soundUrl), loops, vol);
-						else if (ctx != null && ctx.onPlaySound != null && soundUrl != "")
-							stopHandle = ctx.onPlaySound(ctx.normalizeAssetPath(soundUrl), loops, vol);
 						var chObj = @:privateAccess rt.allocateObject(null, null, "flash.media.SoundChannel", null, false);
 						var chPeer = new SwfAvm2UiPeer(ctx, chObj, PK_SOUND_CHANNEL);
 						chPeer.soundVolume = vol;

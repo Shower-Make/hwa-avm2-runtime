@@ -58,8 +58,11 @@ renderer and battle bridge are not part of this repository.
 - `SwfVisualAssets` and AVM2-created timeline clips consume `SwfDisplayHost`.
   Existing display backend constructors remain supported by an adapter.
 - SharedObject file operations are routed through the resource host.
+- The old UI-context audio, device-font and multi-channel capability callbacks
+  have been removed. Hosts now provide `media` and `fonts` through
+  `SwfAvm2HostCapabilities`.
 - Generic source copies are still present in Here_We_Are for a rollback path.
   They should be removed after the platform and battle integration suites have
   passed against the external classpath.
-- Media callbacks, snapshot resource-identity restoration, complete test
-  ownership, and CI remain open migration work.
+- Snapshot resource-identity restoration, complete test ownership, and CI
+  remain open migration work.

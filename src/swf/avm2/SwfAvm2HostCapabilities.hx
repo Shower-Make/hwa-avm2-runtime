@@ -26,6 +26,7 @@ typedef SwfAvm2MediaHost = {
 	function playPcm(pcm:SwfAvm2Pcm, start:Float, loops:Int, volume:Float):Null<Void->Void>;
 	function playSound(path:String, loops:Int, volume:Float):Null<Void->Void>;
 	function stopAllSounds():Void;
+	@:optional function hasMultiChannelAudio(type:String):Bool;
 };
 
 /** Optional font lookup supplied by a platform host. */

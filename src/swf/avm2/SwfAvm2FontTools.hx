@@ -66,7 +66,7 @@ class SwfAvm2FontTools {
 		if (rt.uiContext == null) return false;
 		if (rt.uiContext.capabilities.fonts != null)
 			return rt.uiContext.capabilities.fonts.hasDeviceFont(name, style);
-		return rt.uiContext.onDeviceFont != null && rt.uiContext.onDeviceFont(name, style);
+		return false;
 	}
 
 	static function fontStyle(a:Array<Dynamic>):String {

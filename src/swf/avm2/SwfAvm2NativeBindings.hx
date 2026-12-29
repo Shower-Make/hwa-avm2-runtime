@@ -244,7 +244,8 @@ class SwfAvm2NativeBindings {
 	@:avm2Static("flash.system.Capabilities.hasMultiChannelAudio")
 	static function multiChannel(rt:SwfAvm2Runtime, a:Array<Dynamic>):Bool {
 		var ui = rt.uiContext;
-		return ui != null && ui.onMultiChannelAudio != null && a.length > 0 && ui.onMultiChannelAudio(AS.toString(a[0]));
+		var media = ui != null ? ui.capabilities.media : null;
+		return media != null && media.hasMultiChannelAudio != null && a.length > 0 && media.hasMultiChannelAudio(AS.toString(a[0]));
 	}
 
 	@:avm2Static("flash.display.LoaderInfo.getLoaderInfoByDefinition")
