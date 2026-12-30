@@ -154,6 +154,39 @@ class SwfAvm2Record {
 		return !isEventRecord && geomKind == GEOM_NONE && _values == null && controllerHost == null && read == null && write == null && shape != null && shape.shapeId >= 0;
 	}
 
+	public inline function hasOwnPropFast(name:String):Bool {
+		return _values != null ? _values.exists(name) : (shape != null && shape.has(name));
+	}
+
+	public function peekPropBoxed(name:String):Dynamic {
+		if (_values != null)
+			return _values.get(name);
+		if (shape != null && shape.propCount > 0) {
+			var sl = shape.getSlot(name);
+			if (sl >= 0)
+				return boxSlotValue(getShapeTag(sl), getShapeNum(sl), getShapeObj(sl));
+		}
+		return null;
+	}
+
+	public inline function getShapeSlotBoxed(slot:Int):Dynamic {
+		return boxSlotValue(getShapeTag(slot), getShapeNum(slot), getShapeObj(slot));
+	}
+
+	public function setShapePropBoxed(name:String, value:Dynamic):Int {
+		if (SwfAvm2Undefined.is(value))
+			return setShapePropUnboxed(name, SwfAvm2Value.TAG_UNDEFINED, 0.0, null);
+		if (value == null)
+			return setShapePropUnboxed(name, SwfAvm2Value.TAG_NULL, 0.0, null);
+		if (Std.isOfType(value, Bool))
+			return setShapePropUnboxed(name, SwfAvm2Value.TAG_BOOL, (cast value : Bool) ? 1.0 : 0.0, null);
+		if (Std.isOfType(value, Int))
+			return setShapePropUnboxed(name, SwfAvm2Value.TAG_INT, ((cast value : Int) : Float), null);
+		if (Std.isOfType(value, Float))
+			return setShapePropUnboxed(name, SwfAvm2Value.TAG_FLOAT, (cast value : Float), null);
+		return setShapePropUnboxed(name, SwfAvm2Value.TAG_OBJ, 0.0, value);
+	}
+
 	public inline function getShapeTag(slot:Int):Int {
 		return slot < 2 ? (slot == 0 ? s0Tag : s1Tag) : (slot < 4 ? (slot == 2 ? s2Tag : s3Tag) : extTags[slot - 4]);
 	}
@@ -212,6 +245,7 @@ class SwfAvm2Record {
 				extTags.resize(need);
 				extNums.resize(need);
 				extObjs.resize(need);
+				#if hl SwfAvm2Array.ensureBoxed(extObjs); #end
 			}
 		}
 	}

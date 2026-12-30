@@ -22,6 +22,9 @@ class SwfAvm2Shape {
 	public final shapeId:Int;
 	public final propCount:Int;
 	public final propNames:Array<String>;
+	public final typeSlot:Int;
+	public var lastTransKey:Null<String> = null;
+	public var lastTransNext:Null<SwfAvm2Shape> = null;
 	final propSlots:Map<String, Int> = new Map();
 	final transitions:Map<String, SwfAvm2Shape> = new Map();
 
@@ -29,8 +32,13 @@ class SwfAvm2Shape {
 		this.shapeId = shapeId;
 		this.propNames = names;
 		this.propCount = names.length;
-		for (i in 0...names.length)
+		var ts = -1;
+		for (i in 0...names.length) {
 			propSlots.set(names[i], i);
+			if (names[i] == "type")
+				ts = i;
+		}
+		this.typeSlot = ts;
 	}
 
 	public inline function isDictMode():Bool {
@@ -51,13 +59,20 @@ class SwfAvm2Shape {
 	public function transition(name:String):SwfAvm2Shape {
 		if (shapeId < 0 || propCount >= MAX_SHAPE_SLOTS)
 			return DICT_MODE;
+		if (lastTransKey == name && lastTransNext != null)
+			return lastTransNext;
 		var next = transitions.get(name);
-		if (next != null)
+		if (next != null) {
+			lastTransKey = name;
+			lastTransNext = next;
 			return next;
+		}
 		var nextNames = propNames.copy();
 		nextNames.push(name);
 		next = new SwfAvm2Shape(nextShapeId++, nextNames);
 		transitions.set(name, next);
+		lastTransKey = name;
+		lastTransNext = next;
 		return next;
 	}
 }

@@ -39,3 +39,9 @@ The full-game sho.swf sweep still reports two null-reference AVM2 script errors 
 ## Deployment prerequisite
 
 The Here_We_Are checkout and this repository must be siblings so ../hwa-avm2-runtime/src remains valid. Runtime source and native backend are tracked here. The host rebuild wrapper depends on this sibling location.
+
+## WholeJIT 0.2.0 follow-up
+
+The WholeJIT expansion was integrated against the cutover baseline. The host's Windows static and Android ARM64 native build paths link the sibling runtime's current SLJIT source. A native ABI check preserves fallback with the previous plugin. See the [local Windows evidence](evidence/wholejit-20261230/README.md) and [current verification](../MIGRATION.md).
+
+Next, profile short method entry, dynamic frame dispatch, and host callbacks in default on-demand execution. Keep static compile coverage and measured game performance as separate metrics. Package and run the Android build on a device before making a mobile performance claim.

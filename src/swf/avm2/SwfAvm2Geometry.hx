@@ -59,7 +59,9 @@ class SwfAvm2Geometry {
 				};
 			default:
 		}
-		var type = record.values.get("type");
+		var type = record.peekPropBoxed("type");
+		if (type == null)
+			return false;
 		if (type == "Matrix3D")
 			return property == "rawData" || property == "position" || property == "determinant" || property == "precisionThroughProjection";
 		if (type == "Vector3D")
@@ -113,8 +115,11 @@ class SwfAvm2Geometry {
 				};
 			default:
 		}
-		var value = function(name:String):Float return number(record.values.get(name));
-		if (record.values.get("type") == "Matrix3D") {
+		var tProbe = record.peekPropBoxed("type");
+		if (tProbe == null)
+			return null;
+		var value = function(name:String):Float return number(record.peekPropBoxed(name));
+		if (tProbe == "Matrix3D") {
 			var data:SwfAvm2Vector = cast record.values.get("rawData");
 			return switch (property) {
 				case "rawData": data;
@@ -124,19 +129,19 @@ class SwfAvm2Geometry {
 				default: null;
 			};
 		}
-		if (record.values.get("type") == "Vector3D") {
-			var x = n(record, "x"), y = n(record, "y"), z = n(record, "z");
+		if (tProbe == "Vector3D") {
+			var x = value("x"), y = value("y"), z = value("z");
 			return switch (property) {
 				case "lengthSquared": x*x + y*y + z*z;
 				case "length": Math.sqrt(x*x + y*y + z*z);
 				default: null;
 			};
 		}
-		if (record.values.get("type") == "Socket") {
-			var input:SwfAvm2ByteArray = cast record.values.get("__socketInput");
+		if (tProbe == "Socket") {
+			var input:SwfAvm2ByteArray = cast record.peekPropBoxed("__socketInput");
 			return property == "bytesAvailable" && input != null ? input.byteLength - input.position : null;
 		}
-		return switch (record.values.get("type")) {
+		return switch (tProbe) {
 			case "Point" if (property == "length"): Math.sqrt(value("x") * value("x") + value("y") * value("y"));
 			case "Rectangle":
 				var x = value("x"), y = value("y"), w = value("width"), h = value("height");
@@ -218,7 +223,9 @@ class SwfAvm2Geometry {
 				}
 			default:
 		}
-		var type = record.values.get("type");
+		var type = record.peekPropBoxed("type");
+		if (type == null)
+			return false;
 		if (type == "Matrix3D") {
 			if (property == "rawData") {
 				if (Std.isOfType(input, SwfAvm2Vector)) {
@@ -407,7 +414,7 @@ class SwfAvm2Geometry {
 			case SwfAvm2Record.GEOM_RECT: rectangleMethod(record, property);
 			case SwfAvm2Record.GEOM_MATRIX: matrixMethod(record, property);
 			default:
-				switch (record.values.get("type")) {
+				switch (record.peekPropBoxed("type")) {
 					case "Point": pointMethod(record, property);
 					case "Rectangle": rectangleMethod(record, property);
 					case "Matrix": matrixMethod(record, property);

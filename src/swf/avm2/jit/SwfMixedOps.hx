@@ -1029,7 +1029,7 @@ class SwfMixedOps {
 				});
 			default: null;
 		};
-		if ((op == Op.CALL_PROP || op == Op.CONSTRUCT_PROP) && (b < 0 || b > 64))
+		if ((op == Op.CALL_PROP || op == Op.CONSTRUCT_PROP) && (b < 0 || b > 8192))
 			return null;
 		return switch (op) {
 			case Op.FIND_PROP:
@@ -1266,11 +1266,11 @@ class SwfMixedOps {
 				});
 			case Op.FIND_PROP, Op.GET_LEX, Op.GET_PROP, Op.SET_PROP, Op.DELETE_PROP, Op.CALL_PROP, Op.CONSTRUCT_PROP:
 				property(body, op, a, b, c);
-			case Op.CALL_STACK if (a >= 0 && a <= 64):
+			case Op.CALL_STACK if (a >= 0 && a <= 8192):
 				new MixedStep(a + 2, 1, (v,s) -> callStack(v, s, a));
-			case Op.CONSTRUCT_SUPER if (instanceInit && a >= 0 && a <= 64):
+			case Op.CONSTRUCT_SUPER if (instanceInit && a >= 0 && a <= 8192):
 				new MixedStep(a+1, 0, (v, s) -> SwfAvm2CallOps.constructSuper(v, v.current, s-a, a));
-			case Op.CALL_SUPER if (a >= 0 && a < body.namePool.length && body.nameStaticFlags[a] != 0 && b >= 0 && b <= 64):
+			case Op.CALL_SUPER if (a >= 0 && a < body.namePool.length && body.nameStaticFlags[a] != 0 && b >= 0 && b <= 8192):
 				var name = body.nameLocals[a];
 				new MixedStep(b+1, c & 1, (v,s) -> callSuper(v, s-b-1, b, name, (c & 1) != 0));
 			case Op.TYPE_OF:
@@ -1287,7 +1287,7 @@ class SwfMixedOps {
 					v.vNums[dst] = 0.;
 					v.vObjs[dst] = name;
 				});
-			case Op.CONSTRUCT if (a >= 0 && a <= 64):
+			case Op.CONSTRUCT if (a >= 0 && a <= 8192):
 				new MixedStep(a + 1, 1, (v, s) -> {
 					var i = s - a - 1;
 					v.writeBoxedAt(i, v.constructValue(v.boxAt(i), v.popBoxedArgs(i + 1, a)));
@@ -1380,6 +1380,47 @@ class SwfMixedOps {
 					st.read = (v, s, _) -> test(v, s) ? 1.0 : 0.0;
 				}
 				st;
+			case Op.GET_SUPER if (body.nameStaticFlags[a] != 0):
+				var sProp = body.nameLocals[a];
+				new MixedStep(1, 1, (v, s) -> {
+					var recv = SwfAvm2Runtime.asObject(v.boxAt(s - 1)) ?? v.current.receiver;
+					v.current.sp = s - 1;
+					v.writeBoxedAt(s - 1, v.readSuperProperty(v.current, recv, sProp));
+				});
+			case Op.SET_SUPER if (body.nameStaticFlags[a] != 0):
+				var wProp = body.nameLocals[a];
+				new MixedStep(2, 0, (v, s) -> {
+					var val = v.boxAt(s - 1);
+					var recv = SwfAvm2Runtime.asObject(v.boxAt(s - 2)) ?? v.current.receiver;
+					v.current.sp = s - 2;
+					v.writeSuperProperty(v.current, recv, wProp, val);
+				});
+			case Op.MOPS_LI8, Op.MOPS_LI16, Op.MOPS_LI32, Op.MOPS_LF32, Op.MOPS_LF64:
+				var mOpL = op;
+				new MixedStep(1, 1, (v, s) -> {
+					var addr = v.intAt(s - 1);
+					var dm = @:privateAccess v.ensureDomainMemory();
+					switch (mOpL) {
+						case Op.MOPS_LI8: number(v, s - 1, V.TAG_INT, dm.mopsLi8(addr));
+						case Op.MOPS_LI16: number(v, s - 1, V.TAG_INT, dm.mopsLi16(addr));
+						case Op.MOPS_LI32: number(v, s - 1, V.TAG_INT, dm.mopsLi32(addr));
+						case Op.MOPS_LF32: number(v, s - 1, V.TAG_FLOAT, dm.mopsLf32(addr));
+						default: number(v, s - 1, V.TAG_FLOAT, dm.mopsLf64(addr));
+					}
+				});
+			case Op.MOPS_SI8, Op.MOPS_SI16, Op.MOPS_SI32, Op.MOPS_SF32, Op.MOPS_SF64:
+				var mOpS = op;
+				new MixedStep(2, 0, (v, s) -> {
+					var addr = v.intAt(s - 1);
+					var dm = @:privateAccess v.ensureDomainMemory();
+					switch (mOpS) {
+						case Op.MOPS_SI8: dm.mopsSi8(addr, v.intAt(s - 2));
+						case Op.MOPS_SI16: dm.mopsSi16(addr, v.intAt(s - 2));
+						case Op.MOPS_SI32: dm.mopsSi32(addr, v.intAt(s - 2));
+						case Op.MOPS_SF32: dm.mopsSf32(addr, v.numAt(s - 2));
+						default: dm.mopsSf64(addr, v.numAt(s - 2));
+					}
+				});
 			case Op.THROW:
 				var st = new MixedStep(1, 0, (v, s) -> v.throwAt(s - 1));
 				st.returns = true;

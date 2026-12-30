@@ -85,7 +85,7 @@ class SwfAvm2RecordEscapePoolTest {
 				ret: ret,
 				extra: null
 			});
-			var idx = new Index<MethodType>(abc.methodTypes.length);
+			var idx = new Index<MethodType>(abc.methodTypes.length - 1);
 			abc.functions.push({
 				type: idx,
 				maxStack: 16,

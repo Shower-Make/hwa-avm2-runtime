@@ -118,7 +118,7 @@ class SwfAvm2FullVmRollbackTest {
 					paramNames: null
 				} : null
 			});
-			var idx = new Index<MethodType>(abc.methodTypes.length);
+			var idx = new Index<MethodType>(abc.methodTypes.length - 1);
 			abc.functions.push({
 				type: idx,
 				maxStack: 16,
@@ -224,7 +224,7 @@ class SwfAvm2FullVmRollbackTest {
 		bMakeCl.addByte(0x40); writeU30(bMakeCl, mInner.asInt()); // newfunction
 		bMakeCl.addByte(0x48); // returnvalue
 		var mMakeCl = addMeth(bMakeCl.getBytes(), [nInt], null, 3, true);
-		abc.functions[mMakeCl.asInt() - 1].locals = [
+		abc.functions[mMakeCl.asInt()].locals = [
 			{name: nVal, slot: 1, kind: FVar(nInt, null, false), metadatas: null}
 		];
 

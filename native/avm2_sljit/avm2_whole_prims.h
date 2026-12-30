@@ -54,10 +54,11 @@ HL_PRIM void HL_NAME(fill_obj_hdr_ext)(
  *  [10]= SwfAvm2Xml sample (optional)
  *  [11]= SwfAvm2XmlList sample (optional)
  *  [12..19] = typeof strings: "undefined", "object", "boolean", "number", "string", "function", "xml", ""
+ *  [20] = AbcClassInfo
  */
 HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	if (g_whole_calibrated) return true;
-	if (samplePack == NULL || samplePack->size < 20) return false;
+	if (samplePack == NULL || samplePack->size < 21) return false;
 	void **sp = hl_aptr(samplePack, void*);
 
 	vdynamic *sObj   = (vdynamic*)sp[0];
@@ -78,7 +79,20 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	g_obj_dirtygen_off = find_hl_field_offset(sObj, "dirtyGen");
 	g_obj_clip_off     = find_hl_field_offset(sObj, "clip");
 	g_obj_uipeer_off   = find_hl_field_offset(sObj, "uiPeer");
-	if (g_obj_icguard_off < 0 || g_obj_clipguard_off < 0 || g_obj_dirtygen_off < 0 || g_obj_clip_off < 0 || g_obj_uipeer_off < 0)
+	g_obj_shape_off    = find_hl_field_offset(sObj, "shape");
+	g_obj_dyntags_off  = find_hl_field_offset(sObj, "dynTags");
+	g_obj_dynnums_off  = find_hl_field_offset(sObj, "dynNums");
+	g_obj_dynobjs_off  = find_hl_field_offset(sObj, "dynObjs");
+	g_obj_slottags_off = find_hl_field_offset(sObj, "slotTags");
+	g_obj_slotnums_off = find_hl_field_offset(sObj, "slotNums");
+	g_obj_slotobjs_off = find_hl_field_offset(sObj, "slotObjs");
+	g_obj_classinfo_off= find_hl_field_offset(sObj, "classInfo");
+	g_obj_isstatic_off = find_hl_field_offset(sObj, "isStaticContainer");
+	g_obj_isevent_off  = find_hl_field_offset(sObj, "isEventObject");
+	if (g_obj_icguard_off < 0 || g_obj_clipguard_off < 0 || g_obj_dirtygen_off < 0 || g_obj_clip_off < 0 || g_obj_uipeer_off < 0 ||
+	    g_obj_shape_off < 0 || g_obj_dyntags_off < 0 || g_obj_dynnums_off < 0 || g_obj_dynobjs_off < 0 ||
+	    g_obj_slottags_off < 0 || g_obj_slotnums_off < 0 || g_obj_slotobjs_off < 0 ||
+	    g_obj_classinfo_off < 0 || g_obj_isstatic_off < 0 || g_obj_isevent_off < 0)
 		return false;
 
 	g_swf_rec_hl_type  = sRec->t;
@@ -116,9 +130,15 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	    g_rec_snum_off[0] < 0 || g_rec_snum_off[3] < 0 || g_rec_sobj_off[0] < 0 || g_rec_sobj_off[3] < 0)
 		return false;
 
-	g_shape_id_off     = find_hl_field_offset(sShape, "shapeId");
-	g_shape_cnt_off    = find_hl_field_offset(sShape, "propCount");
-	if (g_shape_id_off < 0 || g_shape_cnt_off < 0) return false;
+	g_shape_id_off       = find_hl_field_offset(sShape, "shapeId");
+	g_shape_cnt_off      = find_hl_field_offset(sShape, "propCount");
+	g_shape_names_off    = find_hl_field_offset(sShape, "propNames");
+	g_shape_typeslot_off = find_hl_field_offset(sShape, "typeSlot");
+	g_shape_tkey_off     = find_hl_field_offset(sShape, "lastTransKey");
+	g_shape_tnext_off    = find_hl_field_offset(sShape, "lastTransNext");
+	if (g_shape_id_off < 0 || g_shape_cnt_off < 0 || g_shape_names_off < 0 ||
+	    g_shape_typeslot_off < 0 || g_shape_tkey_off < 0 || g_shape_tnext_off < 0)
+		return false;
 
 	g_hl_string_type   = sStr->t;
 	g_str_bytes_off    = find_hl_field_offset(sStr, "bytes");
@@ -186,6 +206,19 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	if (sp[11] != NULL) g_swf_xmllist_hl_type = ((vdynamic*)sp[11])->t;
 	for (int i = 0; i < 8; i++)
 		g_typeof_strs[i] = sp[12 + i];
+
+	vdynamic *sCls = (vdynamic*)sp[20];
+	if (!sCls) return false;
+	g_cls_hl_type        = sCls->t;
+	g_cls_maxslot_off    = find_hl_field_offset(sCls, "maxSlotId");
+	g_cls_slotnames_off  = find_hl_field_offset(sCls, "slotLookupNames");
+	g_cls_slotcodes_off  = find_hl_field_offset(sCls, "slotTypeCodes");
+	g_cls_hasgetters_off = find_hl_field_offset(sCls, "hasInstanceGetters");
+	g_cls_hassetters_off = find_hl_field_offset(sCls, "hasInstanceSetters");
+	g_cls_issealed_off   = find_hl_field_offset(sCls, "isSealed");
+	if (g_cls_maxslot_off < 0 || g_cls_slotnames_off < 0 || g_cls_slotcodes_off < 0 ||
+	    g_cls_hasgetters_off < 0 || g_cls_hassetters_off < 0 || g_cls_issealed_off < 0)
+		return false;
 
 	g_whole_calibrated = true;
 	return true;
@@ -326,7 +359,14 @@ HL_PRIM bool HL_NAME(compile_whole_method)(
 		return true;
 	}
 	if (ownedFloats != NULL) free(ownedFloats);
-	if (m->wholeSites != NULL) { free(m->wholeSites); m->wholeSites = NULL; }
+	if (m->wholeSites != NULL) {
+		for (int si = 0; si < m->numWholeSites; si++) {
+			if (m->wholeSites[si].lateWays != NULL)
+				free(m->wholeSites[si].lateWays);
+		}
+		free(m->wholeSites);
+		m->wholeSites = NULL;
+	}
 	m->ownedFloats = NULL;
 	m->codeSize = 0;
 	return false;
@@ -471,13 +511,17 @@ HL_PRIM int HL_NAME(invoke_whole)(
 	Avm2ObjJitHdr *thisHdr = (Avm2ObjJitHdr*)thisHdrPtr;
 	int curTlsDepth = tls_sljit_depth;
 	int wDepth = *(int32_t*)(vmStatePtr + 108);
-	if (curTlsDepth >= 16 || wDepth < 0 || wDepth >= 6) return -1;
+	/* Match SwfAvm2Runtime's root buffer layout (WholeJIT ABI 2). */
+	enum { WHOLE_DEPTH = 16, WHOLE_ROOT_SLOTS = 8192, WHOLE_ROOT_STRIDE = WHOLE_ROOT_SLOTS * 2,
+		WHOLE_SIO_BASE = WHOLE_DEPTH * WHOLE_ROOT_STRIDE, WHOLE_SIO_STRIDE = 256 };
+	if (curTlsDepth >= TLS_CTX_STACK_CAP || wDepth < 0 || wDepth >= WHOLE_DEPTH ||
+		wholeGcObjsArr->size < WHOLE_SIO_BASE + WHOLE_DEPTH * WHOLE_SIO_STRIDE) return -1;
 	Avm2SljitCtx *ctx = &tls_sljit_ctx_stack[curTlsDepth];
 
 	void **gcBase = hl_aptr(wholeGcObjsArr, void*);
-	void **rpBase = gcBase + (wDepth * 4096);
-	void **rvBase = rpBase + 2048;
-	void **sIoBase= gcBase + 24576 + (wDepth * 128);
+	void **rpBase = gcBase + wDepth * WHOLE_ROOT_STRIDE;
+	void **rvBase = rpBase + WHOLE_ROOT_SLOTS;
+	void **sIoBase= gcBase + WHOLE_SIO_BASE + wDepth * WHOLE_SIO_STRIDE;
 
 	const int32_t *aTags = ((const int32_t*)arenaTagsPtr) + argBase;
 	const double  *aNums = ((const double*)arenaNumsPtr) + argBase;
@@ -549,6 +593,30 @@ HL_PRIM int HL_NAME(invoke_whole)(
 	*(int32_t*)(vmStatePtr + 40) = 0; /* clear refMutated */
 
 	m->fn(ctx);
+
+	int32_t postTrap = *(int32_t*)(vmStatePtr + 8);
+	if (postTrap != 0) {
+		if (postTrap != 6 && shadowMetaPtr != NULL) {
+			int32_t *sMeta = (int32_t*)shadowMetaPtr;
+			*(int32_t*)(vmStatePtr + 76) = 1;
+			sMeta[0] = m->unitIndex;
+			sMeta[1] = m->abcMethodIndex;
+			sMeta[2] = *(int32_t*)(vmStatePtr + 12);
+			sIoBase[128] = thisObj;
+		}
+		int32_t nSaveLocals = *(int32_t*)(vmStatePtr + 112);
+		if (nSaveLocals > 0 && postTrap != 1 && postTrap != 2) {
+			if (nSaveLocals > 32) nSaveLocals = 32;
+			if (nSaveLocals > m->numLocalValRegs) nSaveLocals = m->numLocalValRegs;
+			int32_t *saveTags = (int32_t*)(vmStatePtr + 128);
+			double  *saveNums = (double*)(vmStatePtr + 256);
+			for (int li = 0; li < nSaveLocals; li++) {
+				saveTags[li] = ctx->poolVTag[li];
+				saveNums[li] = ctx->poolVNum[li];
+				sIoBase[3 + li] = ctx->poolVTag[li] == AVM2_TAG_OBJ ? rvBase[li] : NULL;
+			}
+		}
+	}
 
 	if (m->numPtrRegs > 0)
 		memset(rpBase, 0, (size_t)m->numPtrRegs * sizeof(void*));

@@ -21,7 +21,7 @@ class SwfMixedJit {
 	// Private to the mixed callback ABI. The call is still uncharged.
 	public static inline var RESUME_CALL = 7;
 	public static inline var IMPLICIT_THROW = 8;
-	public static inline var MAX_BODY_OPS = 768;
+	public static inline var MAX_BODY_OPS = 16384;
 	public static var onReject:Null<(Avm2DecodedBody,String)->Void>;
 	public static inline function reject(body:Avm2DecodedBody, reason:String):Bool {
 		if (onReject != null) onReject(body, reason);
@@ -57,18 +57,25 @@ class SwfMixedJit {
 			if ((cls.jitModule != null && cls.jitModule.getJitSlot(id) >= 0)
 				|| (cls.auxJitModule != null && cls.auxJitModule.getJitSlot(id) >= 0)) return;
 			seen.set(id, true);
-			if (body.opCount < 3 || body.opCount > MAX_BODY_OPS) {
+			if (body.opCount < 2 || body.opCount > MAX_BODY_OPS) {
 				reject(body, "size");
 				return;
 			}
 			if ((body.needsArguments && body.needsRest)
 				|| body.numRegs < body.paramCount + (body.needsArguments || body.needsRest ? 2 : 1)) return;
-			if (initializer && !mayCompute(body)) {
+			if (initializer && isStatic && !mayCompute(body)) {
 				reject(body, "no-native-work");
 				return;
 			}
 			var plan = new MixedPlan(label, body, isStatic, initializer);
-			if (plan.lower() && validClosures(module, plan)) plans.push(plan);
+			var allowZeroWork = !(initializer && isStatic) && SwfMixedJit.enableRegions;
+			if (plan.lower(allowZeroWork) && validClosures(module, plan)) {
+				if (plan.branches + plan.arithmetic == 0 && !SwfWholeJit.canLowerPlan(module, cls, plan)) {
+					reject(body, "no-native-work");
+					return;
+				}
+				plans.push(plan);
+			}
 		}
 		for (isStatic in [false, true]) for (kind in 0...3) {
 			var methods = switch (kind) {
@@ -77,13 +84,15 @@ class SwfMixedJit {
 				default: isStatic ? cls.staticMethods : cls.methods;
 			};
 			for (name => trait in methods) {
-				if (trait.unitIndex != cls.unitIndex || name.indexOf(":") >= 0 || name.indexOf(".") >= 0
-					|| @:privateAccess SwfAbcToHlJit.isDeferredEntryName(module, !isStatic && cls.isSubtypeOf("flash.display.DisplayObject"), name))
+				var localName = trait.name;
+				var isPrivOrProt = StringTools.startsWith(name, "priv:") || StringTools.startsWith(name, "prot:");
+				if (trait.unitIndex != cls.unitIndex || (!isPrivOrProt && (name.indexOf(":") >= 0 || name.indexOf(".") >= 0))
+					|| @:privateAccess SwfAbcToHlJit.isDeferredEntryName(module, !isStatic && cls.isSubtypeOf("flash.display.DisplayObject"), localName))
 					continue;
-				if (kind == 0 && (isStatic ? cls.staticGetters.exists(name) || cls.staticSetters.exists(name)
-					: cls.getters.exists(name) || cls.setters.exists(name)))
+				if (kind == 0 && (isStatic ? cls.staticGetters.exists(localName) || cls.staticSetters.exists(localName)
+					: cls.getters.exists(localName) || cls.setters.exists(localName)))
 					continue;
-				var label = kind == 0 ? name : (kind == 1 ? "get " : "set ") + name;
+				var label = kind == 0 ? localName : (kind == 1 ? "get " : "set ") + localName;
 				candidate(module.getDecodedBody(trait.unitIndex, trait.methodIndex), label, isStatic, false);
 			}
 		}
@@ -122,14 +131,21 @@ class SwfMixedJit {
 		function candidate(body:Avm2DecodedBody, label:String):Void {
 			if (body == null || owned.exists(body.globalBodyId) || seen.exists(body.globalBodyId)) return;
 			seen.set(body.globalBodyId, true);
-			if (body.opCount < 3 || body.opCount > MAX_BODY_OPS) {
+			if (body.opCount < 2 || body.opCount > MAX_BODY_OPS) {
 				reject(body, "size");
 				return;
 			}
 			if ((body.needsArguments && body.needsRest)
 				|| body.numRegs < body.paramCount + (body.needsArguments || body.needsRest ? 2 : 1)) return;
 			var plan = new MixedPlan(label, body, false, false);
-			if (plan.lower() && validClosures(module, plan)) plans.push(plan);
+			var allowZeroU = SwfMixedJit.enableRegions;
+			if (plan.lower(allowZeroU) && validClosures(module, plan)) {
+				if (plan.branches + plan.arithmetic == 0 && !SwfWholeJit.canLowerPlan(module, null, plan)) {
+					reject(body, "no-native-work");
+					return;
+				}
+				plans.push(plan);
+			}
 		}
 		for (def in module.scripts) {
 			if (def == null || def.unitIndex != unitIndex) continue;
@@ -165,32 +181,28 @@ class SwfMixedJit {
 		return new SwfMixedJit(bundle, plans);
 	}
 
-	public static function getOrCompileLazyWhole(module:SwfAbcModule, cls:AbcClassInfo, body:Avm2DecodedBody):Null<MixedPlan> {
+	public static function getOrCompileLazyWhole(module:SwfAbcModule, cls:AbcClassInfo, body:Avm2DecodedBody, isStatic:Bool = false, isInitializer:Bool = false):Null<MixedPlan> {
 		if (cls == null || cls.isInterface || body == null) return null;
-		if (body.lazyWholePlan != null)
-			return cast body.lazyWholePlan;
 		var gid = body.globalBodyId;
-		if (cls.lazyWholePlans != null && cls.lazyWholePlans.exists(gid)) {
-			var existing = cls.lazyWholePlans.get(gid);
+		var key = isStatic ? (gid | 0x40000000) : gid;
+		if (cls.lazyWholePlans != null && cls.lazyWholePlans.exists(key)) {
+			var existing = cls.lazyWholePlans.get(key);
 			body.lazyWholePlan = existing;
 			return existing;
 		}
-		if (cls.lazyWholeTried != null && cls.lazyWholeTried.exists(gid)) {
-			body.mixedHeat = -0x3FFFFFFF;
+		if (cls.lazyWholeTried != null && cls.lazyWholeTried.exists(key)) {
 			return null;
 		}
 		if (cls.lazyWholeTried == null) cls.lazyWholeTried = new Map();
-		cls.lazyWholeTried.set(gid, true);
+		cls.lazyWholeTried.set(key, true);
 		if ((cls.jitModule != null && cls.jitModule.getJitSlot(gid) >= 0)
 			|| (cls.auxJitModule != null && cls.auxJitModule.getJitSlot(gid) >= 0)
-			|| body.opCount < 2 || body.opCount > MAX_BODY_OPS || body.handlers.length != 0 || body.needsArguments || body.needsRest
-			|| body.numRegs < body.paramCount + 1) {
-			body.mixedHeat = -0x3FFFFFFF;
+			|| body.opCount < 2 || body.opCount > MAX_BODY_OPS || (body.needsArguments && body.needsRest)
+			|| body.numRegs < body.paramCount + (body.needsArguments || body.needsRest ? 2 : 1)) {
 			return null;
 		}
-		var plan = new MixedPlan(body.debugName, body, false, false);
+		var plan = new MixedPlan(body.debugName, body, isStatic, isInitializer);
 		if (!plan.verifyOnly()) {
-			body.mixedHeat = -0x3FFFFFFF;
 			return null;
 		}
 		var wb = SwfWholeJit.compilePlansForBundle(module, cls, [plan], false);
@@ -201,7 +213,7 @@ class SwfMixedJit {
 		if (cls.lazyWholeBundles == null) cls.lazyWholeBundles = [];
 		cls.lazyWholeBundles.push(wb);
 		if (cls.lazyWholePlans == null) cls.lazyWholePlans = new Map();
-		cls.lazyWholePlans.set(gid, plan);
+		cls.lazyWholePlans.set(key, plan);
 		body.lazyWholePlan = plan;
 		return plan;
 	}
@@ -719,7 +731,7 @@ class MixedPlan {
 		return true;
 	}
 
-	public function lower():Bool {
+	public function lower(allowZeroWork:Bool = false):Bool {
 		var body = method.body;
 		var n = body.opCount;
 		var targets = [for (_ in 0...n) false];
@@ -752,7 +764,7 @@ class MixedPlan {
 		}
 		// A host-only wrapper is never a candidate. Dynamic addition only
 		// counts after both operands were verified inside a numeric region.
-		if (branches + arithmetic == 0) return SwfMixedJit.reject(body, "no-native-work");
+		if (branches + arithmetic == 0 && !allowZeroWork) return SwfMixedJit.reject(body, "no-native-work");
 		var offsets = [for (_ in 0...n) -1];
 		var fixups:Array<Int> = [];
 		// A scope prologue immediately followed by a native region would

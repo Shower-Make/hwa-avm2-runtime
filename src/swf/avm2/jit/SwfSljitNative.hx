@@ -11,6 +11,9 @@ class SwfSljitNative {
 	static var _calibrated:Bool = false;
 	static var _closureCalibrated:Bool = false;
 	static var _wholeCalibrated:Bool = false;
+	static var _wholeAbiCompatible:Null<Bool> = null;
+	static inline var WHOLE_ABI_MARKER:String = " | whole-abi=";
+	static inline var WHOLE_ABI_VERSION:Int = 2;
 	#if hl
 	static var _pinnedWholeGlobals:Null<NativeArray<Dynamic>> = null;
 	#end
@@ -285,6 +288,10 @@ class SwfSljitNative {
 	public static function ensureWholeCalibrated():Bool {
 		if (_wholeCalibrated)
 			return true;
+		if (_wholeAbiCompatible == null)
+			_wholeAbiCompatible = getWholeAbiVersion() == WHOLE_ABI_VERSION;
+		if (!_wholeAbiCompatible)
+			return false;
 		var sampleObj = new swf.avm2.SwfAvm2Object(null);
 		sampleObj.ensureJitHeader();
 		var sampleFn = new swf.avm2.SwfAvm2Function(null, null, null, _ -> null);
@@ -302,7 +309,8 @@ class SwfSljitNative {
 		var sampleXml = new swf.avm2.SwfAvm2Xml(null, "<r/>");
 		var sampleXmlList = new swf.avm2.SwfAvm2Xml.SwfAvm2XmlList([]);
 
-		var pack = new NativeArray<Dynamic>(20);
+		var sampleCls = new swf.avm2.SwfAbcModule.AbcClassInfo(0, 0, 0, "__Calib", "__Calib", null, [], true, false, -1, -1);
+		var pack = new NativeArray<Dynamic>(21);
 		pack[0] = sampleObj;
 		pack[1] = sampleRec;
 		pack[2] = sampleShape;
@@ -323,6 +331,7 @@ class SwfSljitNative {
 		pack[17] = "function";
 		pack[18] = "xml";
 		pack[19] = "";
+		pack[20] = sampleCls;
 
 		_pinnedWholeGlobals = pack;
 		_wholeCalibrated = rawCalibrateWholeRuntime(pack);
@@ -330,14 +339,37 @@ class SwfSljitNative {
 	}
 	#end
 
+	/** Zero means the native library predates WholeJIT ABI version reporting. */
+	public static function getWholeAbiVersion():Int {
+		#if hl
+		var name = nativePlatformName();
+		var i = name.lastIndexOf(WHOLE_ABI_MARKER);
+		if (i >= 0) {
+			var suffix = name.substr(i + WHOLE_ABI_MARKER.length);
+			var version = Std.parseInt(suffix);
+			if (version != null && Std.string(version) == suffix)
+				return version;
+		}
+		#end
+		return 0;
+	}
+
 	public static function getArchName():String {
 		#if hl
-		var b = rawArchName();
-		return b != null ? @:privateAccess String.fromUTF8(b) : "unknown";
+		var name = nativePlatformName();
+		var i = name.lastIndexOf(WHOLE_ABI_MARKER);
+		return i < 0 ? name : name.substr(0, i);
 		#else
 		return "non-hl";
 		#end
 	}
+
+	#if hl
+	static function nativePlatformName():String {
+		var b = rawArchName();
+		return b != null ? @:privateAccess String.fromUTF8(b) : "unknown";
+	}
+	#end
 
 	public static function disposeBundle(bundle:Null<SwfClassJitBundle>):Void {
 		if (bundle == null)

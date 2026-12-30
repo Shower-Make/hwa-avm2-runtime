@@ -256,6 +256,7 @@ typedef struct WholeSiteMeta {
 	int32_t      flags;
 	int32_t      _padSite;
 	void        *nameStrObj;
+	WholePropWay *lateWays;
 	WholePropWay propWays[2];
 	WholeCallWay callWays[4];
 } WholeSiteMeta;
@@ -4582,7 +4583,15 @@ static SljitMethodFn compile_reg_method(
  * ========================================================================= */
 
 HL_PRIM vbyte* HL_NAME(arch_name)(void) {
-	return (vbyte*)sljit_get_platform_name();
+	/* Keep the existing primitive signature for projects with older HL/C archives. */
+	const char *arch = sljit_get_platform_name();
+	static const char wholeAbi[] = " | whole-abi=2";
+	size_t archLen = strlen(arch);
+	char name[128];
+	if (archLen + sizeof(wholeAbi) > sizeof(name)) return (vbyte*)arch;
+	memcpy(name, arch, archLen);
+	memcpy(name + archLen, wholeAbi, sizeof(wholeAbi));
+	return hl_copy_bytes((const vbyte*)name, (int)(archLen + sizeof(wholeAbi)));
 }
 
 HL_PRIM vbyte* HL_NAME(alloc_bundle)(int methodCount) {
@@ -4681,7 +4690,7 @@ HL_PRIM bool HL_NAME(compile_method)(
 	return false;
 }
 
-#define TLS_CTX_STACK_CAP 8
+#define TLS_CTX_STACK_CAP 16
 static _Thread_local Avm2SljitCtx tls_sljit_ctx_stack[TLS_CTX_STACK_CAP];
 static _Thread_local int tls_sljit_depth = 0;
 static _Thread_local Avm2SljitCtx *tls_active_ctx = NULL;
@@ -4767,7 +4776,14 @@ HL_PRIM void HL_NAME(update_vec_ptr)(int which, vbyte *newPtr) {
 				if (m->callSiteCounts != NULL) { free(m->callSiteCounts); m->callSiteCounts = NULL; }
 				if (m->callArgsFlat != NULL) { free(m->callArgsFlat); m->callArgsFlat = NULL; }
 				if (m->callSiteObjIc != NULL) { free(m->callSiteObjIc); m->callSiteObjIc = NULL; }
-				if (m->wholeSites != NULL) { free(m->wholeSites); m->wholeSites = NULL; }
+				if (m->wholeSites != NULL) {
+					for (int si = 0; si < m->numWholeSites; si++) {
+						if (m->wholeSites[si].lateWays != NULL)
+							free(m->wholeSites[si].lateWays);
+					}
+					free(m->wholeSites);
+					m->wholeSites = NULL;
+				}
 			}
 			free(b->methods);
 			b->methods = NULL;

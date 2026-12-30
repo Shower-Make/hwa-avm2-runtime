@@ -117,8 +117,8 @@ class SwfAvm2GarbageCollector {
 		#if hl
 		if (vm.wholeActiveDepth == 0 && vm.wholeGcObjs != null) {
 			var wObjsIdle = vm.wholeGcObjs;
-			for (wd in 0...6) {
-				var sPoolBase = 24576 + wd * 128 + 64;
+			for (wd in 0...SwfAvm2Runtime.MAX_WHOLE_DEPTH) {
+				var sPoolBase = SwfAvm2Runtime.WHOLE_SIO_BASE + wd * SwfAvm2Runtime.WHOLE_SIO_STRIDE + 64;
 				for (pi in 0...64) {
 					var pr:Dynamic = wObjsIdle[sPoolBase + pi];
 					if (pr != null && Std.isOfType(pr, SwfAvm2Record)) {
@@ -132,16 +132,16 @@ class SwfAvm2GarbageCollector {
 		if (vm.wholeActiveDepth > 0 && vm.wholeGcObjs != null) {
 			var wObjs = vm.wholeGcObjs;
 			for (wd in 0...vm.wholeActiveDepth) {
-				var pBase = wd * 2048;
-				var vBase = 12288 + wd * 2048;
-				var sBase = 24576 + wd * 128;
-				for (i in 0...2048) {
+				var pBase = wd * SwfAvm2Runtime.WHOLE_ROOT_STRIDE;
+				var vBase = pBase + SwfAvm2Runtime.WHOLE_ROOT_SLOTS;
+				var sBase = SwfAvm2Runtime.WHOLE_SIO_BASE + wd * SwfAvm2Runtime.WHOLE_SIO_STRIDE;
+				for (i in 0...SwfAvm2Runtime.WHOLE_ROOT_SLOTS) {
 					var po:Dynamic = wObjs[pBase + i];
 					if (po != null) enqueueVal(po);
 					var vo:Dynamic = wObjs[vBase + i];
 					if (vo != null) enqueueVal(vo);
 				}
-				for (i in 0...128) {
+				for (i in 0...SwfAvm2Runtime.WHOLE_SIO_STRIDE) {
 					var so:Dynamic = wObjs[sBase + i];
 					if (so != null) enqueueVal(so);
 				}

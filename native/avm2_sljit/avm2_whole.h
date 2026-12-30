@@ -77,6 +77,16 @@ static int      g_obj_clipguard_off   = -1;
 static int      g_obj_dirtygen_off    = -1;
 static int      g_obj_clip_off        = -1;
 static int      g_obj_uipeer_off      = -1;
+static int      g_obj_shape_off       = -1;
+static int      g_obj_dyntags_off     = -1;
+static int      g_obj_dynnums_off     = -1;
+static int      g_obj_dynobjs_off     = -1;
+static int      g_obj_slottags_off    = -1;
+static int      g_obj_slotnums_off    = -1;
+static int      g_obj_slotobjs_off    = -1;
+static int      g_obj_classinfo_off   = -1;
+static int      g_obj_isstatic_off    = -1;
+static int      g_obj_isevent_off     = -1;
 
 static hl_type *g_swf_rec_hl_type     = NULL;
 static int      g_rec_shape_off       = -1;
@@ -102,6 +112,18 @@ static int32_t  g_rec_next_ic_seq     = 2000000;
 
 static int      g_shape_id_off        = -1;
 static int      g_shape_cnt_off       = -1;
+static int      g_shape_names_off     = -1;
+static int      g_shape_typeslot_off  = -1;
+static int      g_shape_tkey_off      = -1;
+static int      g_shape_tnext_off     = -1;
+
+static hl_type *g_cls_hl_type         = NULL;
+static int      g_cls_maxslot_off     = -1;
+static int      g_cls_slotnames_off   = -1;
+static int      g_cls_slotcodes_off   = -1;
+static int      g_cls_hasgetters_off  = -1;
+static int      g_cls_hassetters_off  = -1;
+static int      g_cls_issealed_off    = -1;
 
 static hl_type *g_hl_string_type      = NULL;
 static int      g_str_bytes_off       = -1;
@@ -248,7 +270,8 @@ static inline bool rec_can_use_shape_fast(void *recPtr, int32_t *outShapeId) {
 	void *sh = *(void**)(p + g_rec_shape_off);
 	if (sh == NULL) return false;
 	int32_t sid = *(int32_t*)((uint8_t*)sh + g_shape_id_off);
-	if (sid < 0) return false;
+	/* Record shape guards must stay below geometry guards at 0x68000000. */
+	if (sid < 0 || sid >= 0x08000000) return false;
 	*outShapeId = sid;
 	return true;
 }
@@ -289,7 +312,7 @@ static sljit_sw call_whole_slow_host(
 	void **sIo = ctx->slowIoObjs;
 	if (sMeta != NULL && sIo != NULL) {
 		for (int i = 0; i < fc; i++) {
-			sIo[36 + i] = ctx->cFrames[i].receiver;
+			sIo[128 + i] = ctx->cFrames[i].receiver;
 			sMeta[i * 3 + 0] = ctx->cFrames[i].unitIndex;
 			sMeta[i * 3 + 1] = ctx->cFrames[i].methodIndex;
 			sMeta[i * 3 + 2] = ctx->cFrames[i].curPc;
@@ -724,8 +747,10 @@ static sljit_sw SLJIT_FUNC helper_this_slot_set(Avm2SljitCtx *ctx, sljit_sw pack
 	int slotId   = (int)(packedMethodAndSlot & 0xFFFF);
 	int slotType = (int)((packedTypeAndPc >> 28) & 0xF);
 	int watched  = (int)((packedTypeAndPc >> 27) & 1);
-	int pc       = (int)(packedTypeAndPc & 0x1FFF);
-	int refund   = (int)((packedTypeAndPc >> 13) & 0x3FFF);
+	int siteIdx  = (int)(packedTypeAndPc & 0x07FFFFFF);
+	WholeSiteMeta *site = &ctx->bundle->methods[methodId].wholeSites[siteIdx];
+	int pc       = site->pc;
+	int refund   = site->refund;
 	int tag      = ctx->rvTag[srcV];
 	double num   = ctx->rvNum[srcV];
 	void *obj    = ctx->rvObj[srcV];
@@ -860,11 +885,36 @@ static inline bool exec_prop_read_way(
 		}
 		case WAY_DYN_SHAPE: {
 			Avm2ObjJitHdr *hdr = get_obj_jithdr(recvPtr);
-			if (hdr == NULL || (unsigned)way->slotOrCode >= (unsigned)hdr->dynLen) return false;
-			int t = hdr->dynTags[way->slotOrCode];
-			*outTag = t;
-			*outNum = hdr->dynNums[way->slotOrCode];
-			*outObj = t == AVM2_TAG_OBJ ? hdr->dynObjs[way->slotOrCode] : NULL;
+			int sl = way->slotOrCode;
+			if (hdr != NULL && (unsigned)sl < (unsigned)hdr->dynLen && hdr->dynTags != NULL && hdr->dynNums != NULL) {
+				int t = hdr->dynTags[sl];
+				*outTag = (t == AVM2_TAG_UNSET) ? AVM2_TAG_UNDEFINED : t;
+				*outNum = hdr->dynNums[sl];
+				*outObj = (t == AVM2_TAG_OBJ && hdr->dynObjs != NULL) ? hdr->dynObjs[sl] : NULL;
+				ctx->wholeFieldHits++;
+				return true;
+			}
+			uint8_t *op = (uint8_t*)recvPtr;
+			void *dtObj = *(void**)(op + g_obj_dyntags_off);
+			void *dnObj = *(void**)(op + g_obj_dynnums_off);
+			if (!dtObj || !dnObj || *(hl_type**)dtObj != g_arr_i32_type || *(hl_type**)dnObj != g_arr_f64_type) return false;
+			int32_t len = *(int32_t*)((uint8_t*)dtObj + g_arr_i32_len_off);
+			if ((unsigned)sl >= (unsigned)len) return false;
+			int t = (*(int32_t**)((uint8_t*)dtObj + g_arr_i32_bytes_off))[sl];
+			*outTag = (t == AVM2_TAG_UNSET) ? AVM2_TAG_UNDEFINED : t;
+			*outNum = (*(double**)((uint8_t*)dnObj + g_arr_f64_bytes_off))[sl];
+			if (t == AVM2_TAG_OBJ) {
+				void *doArr = *(void**)(op + g_obj_dynobjs_off);
+				if (doArr != NULL && *(hl_type**)doArr == g_arr_dyn_type)
+					doArr = *(void**)((uint8_t*)doArr + g_arr_dyn_inner_off);
+				if (!doArr || *(hl_type**)doArr != g_arr_obj_type) return false;
+				int32_t oLen = *(int32_t*)((uint8_t*)doArr + g_arr_obj_len_off);
+				if ((unsigned)sl >= (unsigned)oLen) return false;
+				varray *va = *(varray**)((uint8_t*)doArr + g_arr_obj_arr_off);
+				*outObj = hl_aptr(va, void*)[sl];
+			} else {
+				*outObj = NULL;
+			}
 			ctx->wholeFieldHits++;
 			return true;
 		}
@@ -957,14 +1007,42 @@ static inline bool exec_prop_write_way(
 				return false;
 			Avm2ObjJitHdr *hdr = get_obj_jithdr(recvPtr);
 			int sl = way->slotOrCode;
-			if (hdr == NULL || (unsigned)sl >= (unsigned)hdr->dynLen) return false;
-			if (hdr->dynTags[sl] == AVM2_TAG_OBJ || valTag == AVM2_TAG_OBJ)
+			if (hdr != NULL && (unsigned)sl < (unsigned)hdr->dynLen && hdr->dynTags != NULL && hdr->dynNums != NULL && (valTag != AVM2_TAG_OBJ || hdr->dynObjs != NULL)) {
+				if (hdr->dynTags[sl] == AVM2_TAG_OBJ || valTag == AVM2_TAG_OBJ)
+					*(int32_t*)(ctx->vmState + 40) = 1;
+				hdr->dynTags[sl] = valTag;
+				hdr->dynNums[sl] = valNum;
+				if (hdr->dynObjs != NULL)
+					hdr->dynObjs[sl] = valTag == AVM2_TAG_OBJ ? valObj : NULL;
+				hdr->dirtyFlag = 1;
+				bump_obj_dirty_c(ctx, recvPtr);
+				ctx->wholeFieldHits++;
+				return true;
+			}
+			uint8_t *op = (uint8_t*)recvPtr;
+			void *dtObj = *(void**)(op + g_obj_dyntags_off);
+			void *dnObj = *(void**)(op + g_obj_dynnums_off);
+			if (!dtObj || !dnObj || *(hl_type**)dtObj != g_arr_i32_type || *(hl_type**)dnObj != g_arr_f64_type) return false;
+			int32_t len = *(int32_t*)((uint8_t*)dtObj + g_arr_i32_len_off);
+			if ((unsigned)sl >= (unsigned)len) return false;
+			int32_t *tPtr = *(int32_t**)((uint8_t*)dtObj + g_arr_i32_bytes_off);
+			double  *nPtr = *(double**)((uint8_t*)dnObj + g_arr_f64_bytes_off);
+			void *doArr = *(void**)(op + g_obj_dynobjs_off);
+			if (doArr != NULL && *(hl_type**)doArr == g_arr_dyn_type)
+				doArr = *(void**)((uint8_t*)doArr + g_arr_dyn_inner_off);
+			bool hasObjArr = doArr != NULL && *(hl_type**)doArr == g_arr_obj_type && (unsigned)sl < (unsigned)(*(int32_t*)((uint8_t*)doArr + g_arr_obj_len_off));
+			if (valTag == AVM2_TAG_OBJ && !hasObjArr) return false;
+			if (tPtr[sl] == AVM2_TAG_OBJ || valTag == AVM2_TAG_OBJ)
 				*(int32_t*)(ctx->vmState + 40) = 1;
-			hdr->dynTags[sl] = valTag;
-			hdr->dynNums[sl] = valNum;
-			hdr->dynObjs[sl] = valTag == AVM2_TAG_OBJ ? valObj : NULL;
-			hdr->dirtyFlag = 1;
+			tPtr[sl] = valTag;
+			nPtr[sl] = valNum;
+			if (hasObjArr) {
+				varray *va = *(varray**)((uint8_t*)doArr + g_arr_obj_arr_off);
+				hl_aptr(va, void*)[sl] = valTag == AVM2_TAG_OBJ ? valObj : NULL;
+			}
+			if (hdr != NULL) hdr->dirtyFlag = 1;
 			bump_obj_dirty_c(ctx, recvPtr);
+			ctx->wholeFieldHits++;
 			return true;
 		}
 		case WAY_CLIP_PROP: {
@@ -982,6 +1060,33 @@ static inline bool exec_prop_write_way(
 			*(double*)(rp + g_rec_snum_off[sl])  = valNum;
 			*(void**)(rp + g_rec_sobj_off[sl])   = valTag == AVM2_TAG_OBJ ? valObj : NULL;
 			bump_rec_dirty_c(ctx, recvPtr);
+			ctx->wholeFieldHits++;
+			return true;
+		}
+		case WAY_REC_EXT: {
+			int ei = way->slotOrCode - 4;
+			uint8_t *rp = (uint8_t*)recvPtr;
+			void *etObj = *(void**)(rp + g_rec_exttags_off);
+			void *enObj = *(void**)(rp + g_rec_extnums_off);
+			void *eoObj = *(void**)(rp + g_rec_extobjs_off);
+			if (!etObj || !enObj || !eoObj) return false;
+			int32_t len = *(int32_t*)((uint8_t*)etObj + g_arr_i32_len_off);
+			if ((unsigned)ei >= (unsigned)len) return false;
+			void *ao = (*(hl_type**)eoObj == g_arr_dyn_type) ? *(void**)((uint8_t*)eoObj + g_arr_dyn_inner_off) : eoObj;
+			bool hasObjArr = ao != NULL && *(hl_type**)ao == g_arr_obj_type && (unsigned)ei < (unsigned)(*(int32_t*)((uint8_t*)ao + g_arr_obj_len_off));
+			if (valTag == AVM2_TAG_OBJ && !hasObjArr) return false;
+			int32_t *tPtr = *(int32_t**)((uint8_t*)etObj + g_arr_i32_bytes_off);
+			double  *nPtr = *(double**)((uint8_t*)enObj + g_arr_f64_bytes_off);
+			if (tPtr[ei] == AVM2_TAG_OBJ || valTag == AVM2_TAG_OBJ)
+				*(int32_t*)(ctx->vmState + 40) = 1;
+			tPtr[ei] = valTag;
+			nPtr[ei] = valNum;
+			if (hasObjArr) {
+				varray *va = *(varray**)((uint8_t*)ao + g_arr_obj_arr_off);
+				hl_aptr(va, void*)[ei] = valTag == AVM2_TAG_OBJ ? valObj : NULL;
+			}
+			bump_rec_dirty_c(ctx, recvPtr);
+			ctx->wholeFieldHits++;
 			return true;
 		}
 		case WAY_GEOM_PROP: {
@@ -1002,6 +1107,396 @@ static inline bool exec_prop_write_way(
 		default:
 			return false;
 	}
+}
+
+
+/* =========================================================================
+ * Native C Polymorphic Dynamic String-Key Direct Lookup & 16-Way Micro-Cache
+ * Eliminates C->Haxe WSLOW_LATE_GET / WSLOW_LATE_SET boundary crossings on
+ * `tbl[randomKey]` for both `SwfAvm2Record` and `SwfAvm2Object`.
+ * ========================================================================= */
+
+static inline bool unwrap_hl_array_obj_c(void *arrPtr, int32_t *outLen, void ***outElems) {
+	if (arrPtr == NULL) return false;
+	if (*(hl_type**)arrPtr == g_arr_dyn_type) {
+		arrPtr = *(void**)((uint8_t*)arrPtr + g_arr_dyn_inner_off);
+		if (arrPtr == NULL) return false;
+	}
+	if (*(hl_type**)arrPtr != g_arr_obj_type) return false;
+	int32_t len = *(int32_t*)((uint8_t*)arrPtr + g_arr_obj_len_off);
+	varray *va = *(varray**)((uint8_t*)arrPtr + g_arr_obj_arr_off);
+	if (va == NULL && len > 0) return false;
+	*outLen = len;
+	*outElems = va != NULL ? hl_aptr(va, void*) : NULL;
+	return true;
+}
+
+static inline bool c_str_eq_ascii(void *kObj, const char *lit, int32_t litLen) {
+	if (hl_str_len(kObj) != litLen) return false;
+	const uint16_t *kc = hl_str_ucs2(kObj);
+	for (int32_t i = 0; i < litLen; i++) {
+		if (kc[i] != (uint16_t)(uint8_t)lit[i]) return false;
+	}
+	return true;
+}
+
+static inline bool is_rec_builtin_method_name(void *kObj) {
+	int32_t len = hl_str_len(kObj);
+	switch (len) {
+		case 7:  return c_str_eq_ascii(kObj, "valueOf", 7);
+		case 8:  return c_str_eq_ascii(kObj, "toString", 8);
+		case 13: return c_str_eq_ascii(kObj, "isPrototypeOf", 13) || c_str_eq_ascii(kObj, "getStackTrace", 13);
+		case 14: return c_str_eq_ascii(kObj, "hasOwnProperty", 14);
+		case 20: return c_str_eq_ascii(kObj, "propertyIsEnumerable", 20);
+		case 23: return c_str_eq_ascii(kObj, "setPropertyIsEnumerable", 23);
+		default: return false;
+	}
+}
+
+static inline bool is_clip_intercepted_write_name(void *kObj) {
+	int32_t len = hl_str_len(kObj);
+	if (len <= 0 || len > 9) return false;
+	uint16_t c0 = hl_str_ucs2(kObj)[0];
+	switch (c0) {
+		case 'x': return len == 1;
+		case 'y': return len == 1;
+		case 'a': return c_str_eq_ascii(kObj, "alpha", 5);
+		case 'b': return c_str_eq_ascii(kObj, "blendMode", 9);
+		case 'f': return c_str_eq_ascii(kObj, "filters", 7);
+		case 'r': return c_str_eq_ascii(kObj, "rotation", 8);
+		case 's': return c_str_eq_ascii(kObj, "scaleX", 6) || c_str_eq_ascii(kObj, "scaleY", 6);
+		case 'v': return c_str_eq_ascii(kObj, "visible", 7);
+		default:  return false;
+	}
+}
+
+static inline bool rec_has_active_geom_type_c(uint8_t *rp, void *shapeObj) {
+	int32_t ts = *(int32_t*)((uint8_t*)shapeObj + g_shape_typeslot_off);
+	if (ts < 0) return false;
+	int32_t t = AVM2_TAG_UNDEFINED;
+	void *o = NULL;
+	if (ts < 4) {
+		t = *(int32_t*)(rp + g_rec_stag_off[ts]);
+		if (t == AVM2_TAG_OBJ) o = *(void**)(rp + g_rec_sobj_off[ts]);
+	} else {
+		int ei = ts - 4;
+		void *etObj = *(void**)(rp + g_rec_exttags_off);
+		void *eoObj = *(void**)(rp + g_rec_extobjs_off);
+		if (!etObj || !eoObj) return false;
+		if ((unsigned)ei >= (unsigned)(*(int32_t*)((uint8_t*)etObj + g_arr_i32_len_off))) return false;
+		t = (*(int32_t**)((uint8_t*)etObj + g_arr_i32_bytes_off))[ei];
+		if (t == AVM2_TAG_OBJ) {
+			int32_t oLen = 0;
+			void **oElems = NULL;
+			if (unwrap_hl_array_obj_c(eoObj, &oLen, &oElems) && (unsigned)ei < (unsigned)oLen && oElems != NULL)
+				o = oElems[ei];
+		}
+	}
+	if (t != AVM2_TAG_OBJ || !is_hl_string(o)) return false;
+	int32_t len = hl_str_len(o);
+	if (len < 5 || len > 14) return false;
+	uint16_t c0 = hl_str_ucs2(o)[0];
+	return (c0 == 'P' || c0 == 'R' || c0 == 'M' || c0 == 'V' || c0 == 'C' || c0 == 'S');
+}
+
+static inline int32_t c_shape_find_slot(void *shapeObj, void *kObj) {
+	if (shapeObj == NULL) return -1;
+	int32_t cnt = *(int32_t*)((uint8_t*)shapeObj + g_shape_cnt_off);
+	if (cnt <= 0) return -1;
+	int32_t arrLen = 0;
+	void **names = NULL;
+	if (!unwrap_hl_array_obj_c(*(void**)((uint8_t*)shapeObj + g_shape_names_off), &arrLen, &names) || names == NULL)
+		return -1;
+	if (cnt > arrLen) cnt = arrLen;
+	int32_t kLen = hl_str_len(kObj);
+	const uint16_t *kChars = hl_str_ucs2(kObj);
+	uint16_t kFirst = kLen > 0 ? kChars[0] : 0;
+	for (int32_t i = 0; i < cnt; i++) {
+		void *cand = names[i];
+		if (cand == kObj) return i;
+		if (cand != NULL && hl_str_len(cand) == kLen) {
+			if (kLen == 0) return i;
+			const uint16_t *cChars = hl_str_ucs2(cand);
+			if (cChars[0] == kFirst && (kLen == 1 || memcmp(cChars + 1, kChars + 1, (size_t)(kLen - 1) * 2) == 0))
+				return i;
+		}
+	}
+	return -1;
+}
+
+static inline int32_t c_cls_find_fixed_slot(void *clsObj, void *kObj, int32_t *outTypeCode) {
+	if (clsObj == NULL || *(hl_type**)clsObj != g_cls_hl_type) return -1;
+	int32_t maxSid = *(int32_t*)((uint8_t*)clsObj + g_cls_maxslot_off);
+	if (maxSid <= 0) return -1;
+	int32_t arrLen = 0;
+	void **names = NULL;
+	if (!unwrap_hl_array_obj_c(*(void**)((uint8_t*)clsObj + g_cls_slotnames_off), &arrLen, &names) || names == NULL)
+		return -1;
+	if (maxSid >= arrLen) maxSid = arrLen - 1;
+	int32_t kLen = hl_str_len(kObj);
+	const uint16_t *kChars = hl_str_ucs2(kObj);
+	uint16_t kFirst = kLen > 0 ? kChars[0] : 0;
+	for (int32_t sid = 1; sid <= maxSid; sid++) {
+		void *cand = names[sid];
+		if (cand == NULL) continue;
+		bool match = (cand == kObj);
+		if (!match && hl_str_len(cand) == kLen) {
+			if (kLen == 0) match = true;
+			else {
+				const uint16_t *cChars = hl_str_ucs2(cand);
+				match = (cChars[0] == kFirst && (kLen == 1 || memcmp(cChars + 1, kChars + 1, (size_t)(kLen - 1) * 2) == 0));
+			}
+		}
+		if (match) {
+			void *codesObj = *(void**)((uint8_t*)clsObj + g_cls_slotcodes_off);
+			int32_t tc = AVM2_TYPE_ANY;
+			if (codesObj != NULL && *(hl_type**)codesObj == g_arr_i32_type) {
+				int32_t cLen = *(int32_t*)((uint8_t*)codesObj + g_arr_i32_len_off);
+				if (sid < cLen)
+					tc = (*(int32_t**)((uint8_t*)codesObj + g_arr_i32_bytes_off))[sid];
+			}
+			*outTypeCode = tc;
+			return sid;
+		}
+	}
+	return -1;
+}
+
+static inline uint32_t hash_late_way_c(int32_t gk, void *kObj) {
+	int32_t kLen = hl_str_len(kObj);
+	const uint16_t *kc = hl_str_ucs2(kObj);
+	uint32_t h = (uint32_t)gk * 2654435761u ^ ((uint32_t)kLen << 16);
+	if (kLen > 0) {
+		h ^= (uint32_t)kc[0] * 40503u;
+		h ^= (uint32_t)kc[kLen - 1] * 65537u;
+		if (kLen > 2) h ^= (uint32_t)kc[kLen >> 1] * 257u;
+	}
+	return (h ^ (h >> 12)) & 15u;
+}
+
+static inline void populate_late_way_c(
+	WholeSiteMeta *site,
+	int32_t gk,
+	void *kObj,
+	int kind,
+	int slotType,
+	int slotOrCode,
+	int flags
+) {
+	int32_t kLen = hl_str_len(kObj);
+	if (kLen < 0 || kLen > 15) return;
+	if (site->lateWays == NULL) {
+		site->lateWays = (WholePropWay*)calloc(16, sizeof(WholePropWay));
+		if (site->lateWays == NULL) return;
+	}
+	WholePropWay *w = &site->lateWays[hash_late_way_c(gk, kObj)];
+	w->guardKey = gk;
+	w->kind = (int16_t)kind;
+	w->slotType = (int16_t)slotType;
+	w->expectedVt = 0;
+	w->flags = (int16_t)flags;
+	w->slotOrCode = slotOrCode;
+	w->inlineKeyLen = (int16_t)kLen;
+	if (kLen > 0)
+		memcpy(w->inlineKeyChars, hl_str_ucs2(kObj), (size_t)kLen * 2);
+}
+
+static bool c_direct_string_prop_read(
+	Avm2SljitCtx *ctx,
+	WholeSiteMeta *site,
+	void *rObj,
+	hl_type *rt,
+	int32_t gk,
+	void *kObj,
+	int32_t *outTag,
+	double *outNum,
+	void **outObj
+) {
+	/* 1. 16-way direct-mapped C micro-cache lookup */
+	if (site->lateWays != NULL) {
+		WholePropWay *lw = &site->lateWays[hash_late_way_c(gk, kObj)];
+		if (lw->guardKey == gk && way_key_matches_str(lw, kObj)) {
+			if (exec_prop_read_way(ctx, rObj, lw, outTag, outNum, outObj))
+				return true;
+		}
+	}
+
+	/* 2. Direct C lookup on SwfAvm2Record (`{}` object literals & records) */
+	if (rt == g_swf_rec_hl_type) {
+		uint8_t *rp = (uint8_t*)rObj;
+		void *shapeObj = *(void**)(rp + g_rec_shape_off);
+		if (shapeObj == NULL || rec_has_active_geom_type_c(rp, shapeObj))
+			return false;
+		int32_t slot = c_shape_find_slot(shapeObj, kObj);
+		if (slot >= 0) {
+			int kind = slot < 4 ? WAY_REC_INLINE : WAY_REC_EXT;
+			WholePropWay tmpWay;
+			tmpWay.kind = (int16_t)kind;
+			tmpWay.slotOrCode = slot;
+			tmpWay.flags = 0;
+			if (exec_prop_read_way(ctx, rObj, &tmpWay, outTag, outNum, outObj)) {
+				if (*outTag == AVM2_TAG_UNSET) *outTag = AVM2_TAG_UNDEFINED;
+				populate_late_way_c(site, gk, kObj, kind, 0, slot, 0);
+				return true;
+			}
+			return false;
+		}
+		if (!is_rec_builtin_method_name(kObj)) {
+			*outTag = AVM2_TAG_UNDEFINED;
+			*outNum = 0.0;
+			*outObj = NULL;
+			ctx->wholeFieldHits++;
+			return true;
+		}
+		return false;
+	}
+
+	/* 3. Direct C lookup on SwfAvm2Object (fixed class traits + dynamic hidden-class shape slots) */
+	if (rt == (hl_type*)g_swf_obj_hl_type) {
+		if (rObj == ctx->slowIoObjs[35]) return false; /* vm.global */
+		uint8_t *op = (uint8_t*)rObj;
+		if (*(bool*)(op + g_obj_isstatic_off) || *(bool*)(op + g_obj_isevent_off))
+			return false;
+		void *cls = *(void**)(op + g_obj_classinfo_off);
+		void *clip = *(void**)(op + g_obj_clip_off);
+		if (cls != NULL) {
+			int32_t tc = 0;
+			int32_t sid = c_cls_find_fixed_slot(cls, kObj, &tc);
+			if (sid > 0) {
+				WholePropWay tmpWay;
+				tmpWay.kind = WAY_FIXED_SLOT;
+				tmpWay.slotType = (int16_t)tc;
+				tmpWay.slotOrCode = sid;
+				tmpWay.flags = clip != NULL ? 1 : 0;
+				if (exec_prop_read_way(ctx, rObj, &tmpWay, outTag, outNum, outObj)) {
+					populate_late_way_c(site, gk, kObj, WAY_FIXED_SLOT, tc, sid, tmpWay.flags);
+					return true;
+				}
+				return false;
+			}
+			if (*(bool*)((uint8_t*)cls + g_cls_hasgetters_off))
+				return false;
+		}
+		void *shapeObj = *(void**)(op + g_obj_shape_off);
+		int32_t dSlot = c_shape_find_slot(shapeObj, kObj);
+		if (dSlot >= 0) {
+			WholePropWay tmpWay;
+			tmpWay.kind = WAY_DYN_SHAPE;
+			tmpWay.slotOrCode = dSlot;
+			tmpWay.flags = 0;
+			if (exec_prop_read_way(ctx, rObj, &tmpWay, outTag, outNum, outObj)) {
+				populate_late_way_c(site, gk, kObj, WAY_DYN_SHAPE, 0, dSlot, 0);
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool c_direct_string_prop_write(
+	Avm2SljitCtx *ctx,
+	WholeSiteMeta *site,
+	void *rObj,
+	hl_type *rt,
+	int32_t gk,
+	void *kObj,
+	int vTag,
+	double vNum,
+	void *vObj
+) {
+	/* 1. 16-way direct-mapped C micro-cache lookup */
+	if (site->lateWays != NULL) {
+		WholePropWay *lw = &site->lateWays[hash_late_way_c(gk, kObj)];
+		if (lw->guardKey == gk && way_key_matches_str(lw, kObj)) {
+			if (exec_prop_write_way(ctx, rObj, lw, vTag, vNum, vObj))
+				return true;
+		}
+	}
+
+	/* 2. Direct C write / cached shape transition on SwfAvm2Record */
+	if (rt == g_swf_rec_hl_type) {
+		uint8_t *rp = (uint8_t*)rObj;
+		void *shapeObj = *(void**)(rp + g_rec_shape_off);
+		if (shapeObj == NULL || rec_has_active_geom_type_c(rp, shapeObj) || c_str_eq_ascii(kObj, "__proto__", 9))
+			return false;
+		int32_t slot = c_shape_find_slot(shapeObj, kObj);
+		if (slot >= 0) {
+			int kind = slot < 4 ? WAY_REC_INLINE : WAY_REC_EXT;
+			WholePropWay tmpWay;
+			tmpWay.kind = (int16_t)kind;
+			tmpWay.slotOrCode = slot;
+			tmpWay.flags = 2;
+			if (exec_prop_write_way(ctx, rObj, &tmpWay, vTag, vNum, vObj)) {
+				populate_late_way_c(site, gk, kObj, kind, 0, slot, 2);
+				return true;
+			}
+			return false;
+		}
+		/* 1-step cached shape transition for inline slots 0..3 (`{}` dynamic table buildup in tight loops) */
+		void *tKey = *(void**)((uint8_t*)shapeObj + g_shape_tkey_off);
+		void *tNext = *(void**)((uint8_t*)shapeObj + g_shape_tnext_off);
+		if (tKey != NULL && tNext != NULL && hl_str_equals(tKey, kObj)) {
+			int32_t nextSid = *(int32_t*)((uint8_t*)tNext + g_shape_id_off);
+			int32_t nextCnt = *(int32_t*)((uint8_t*)tNext + g_shape_cnt_off);
+			if (nextSid > 0 && nextCnt >= 1 && nextCnt <= 4) {
+				int nSl = nextCnt - 1;
+				*(void**)(rp + g_rec_shape_off) = tNext;
+				*(int32_t*)(rp + g_rec_icid_off) = ++g_rec_next_ic_seq;
+				if (*(int32_t*)(rp + g_rec_stag_off[nSl]) == AVM2_TAG_OBJ || vTag == AVM2_TAG_OBJ)
+					*(int32_t*)(ctx->vmState + 40) = 1;
+				*(int32_t*)(rp + g_rec_stag_off[nSl]) = vTag;
+				*(double*)(rp + g_rec_snum_off[nSl])  = vNum;
+				*(void**)(rp + g_rec_sobj_off[nSl])   = vTag == AVM2_TAG_OBJ ? vObj : NULL;
+				bump_rec_dirty_c(ctx, rObj);
+				ctx->wholeFieldHits++;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/* 3. Direct C write on SwfAvm2Object (fixed class traits + existing dynamic hidden-class shape slots) */
+	if (rt == (hl_type*)g_swf_obj_hl_type) {
+		if (*(int32_t*)(ctx->vmState + 28) != 0) return false; /* host watcher active */
+		if (rObj == ctx->slowIoObjs[35]) return false;         /* vm.global */
+		uint8_t *op = (uint8_t*)rObj;
+		if (*(bool*)(op + g_obj_isstatic_off) || *(bool*)(op + g_obj_isevent_off))
+			return false;
+		void *cls = *(void**)(op + g_obj_classinfo_off);
+		void *clip = *(void**)(op + g_obj_clip_off);
+		if (cls != NULL) {
+			int32_t tc = 0;
+			int32_t sid = c_cls_find_fixed_slot(cls, kObj, &tc);
+			if (sid > 0) {
+				Avm2ObjJitHdr *hdr = get_obj_jithdr(rObj);
+				if (write_fixed_slot_fast(ctx, rObj, hdr, sid, tc, 0, vTag, vNum, vObj)) {
+					ctx->wholeFieldHits++;
+					populate_late_way_c(site, gk, kObj, WAY_FIXED_SLOT, tc, sid, 2);
+					return true;
+				}
+				return false;
+			}
+			if (*(bool*)((uint8_t*)cls + g_cls_hassetters_off))
+				return false;
+		}
+		if (*(void**)(op + g_obj_uipeer_off) != NULL)
+			return false;
+		if (clip != NULL && is_clip_intercepted_write_name(kObj))
+			return false;
+		void *shapeObj = *(void**)(op + g_obj_shape_off);
+		int32_t dSlot = c_shape_find_slot(shapeObj, kObj);
+		if (dSlot >= 0) {
+			WholePropWay tmpWay;
+			tmpWay.kind = WAY_DYN_SHAPE;
+			tmpWay.slotOrCode = dSlot;
+			tmpWay.flags = 2;
+			if (exec_prop_write_way(ctx, rObj, &tmpWay, vTag, vNum, vObj)) {
+				populate_late_way_c(site, gk, kObj, WAY_DYN_SHAPE, 0, dSlot, 2);
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 /* dstKind: 0=JDyn (rv), 2=JInt (ri), 3=JFloat (rf) */
@@ -1089,6 +1584,8 @@ static sljit_sw SLJIT_FUNC helper_prop_get(
 				hit = exec_prop_read_way(ctx, rObj, &site->propWays[0], &outTag, &outNum, &outObj);
 			} else if (site->propWays[1].guardKey == gk) {
 				hit = exec_prop_read_way(ctx, rObj, &site->propWays[1], &outTag, &outNum, &outObj);
+			} else if (site->propWays[0].guardKey != 0 && site->propWays[1].guardKey != 0 && is_hl_string(site->nameStrObj)) {
+				hit = c_direct_string_prop_read(ctx, site, rObj, rt, gk, site->nameStrObj, &outTag, &outNum, &outObj);
 			}
 		}
 	}
@@ -1210,6 +1707,9 @@ static sljit_sw SLJIT_FUNC helper_prop_set(
 			if (site->propWays[0].guardKey == gk && exec_prop_write_way(ctx, rObj, &site->propWays[0], vTag, vNum, vObj))
 				return 0;
 			if (site->propWays[1].guardKey == gk && exec_prop_write_way(ctx, rObj, &site->propWays[1], vTag, vNum, vObj))
+				return 0;
+			if (site->propWays[0].guardKey != 0 && site->propWays[1].guardKey != 0 && is_hl_string(site->nameStrObj)
+			    && c_direct_string_prop_write(ctx, site, rObj, rt, gk, site->nameStrObj, vTag, vNum, vObj))
 				return 0;
 		}
 	}
@@ -1343,6 +1843,8 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 							return 0;
 					}
 				}
+				if (c_direct_string_prop_read(ctx, site, rObj, rt, gk, kObj, &ctx->rvTag[dstV], &ctx->rvNum[dstV], &ctx->rvObj[dstV]))
+					return 0;
 			}
 		}
 	}
@@ -1442,6 +1944,8 @@ static sljit_sw SLJIT_FUNC helper_late_set(
 							return 0;
 					}
 				}
+				if (c_direct_string_prop_write(ctx, site, rObj, rt, gk, kObj, vTag, vNum, vObj))
+					return 0;
 			}
 		}
 	}
@@ -1750,8 +2254,10 @@ static sljit_sw SLJIT_FUNC helper_dyn_add(
 	int methodId = (int)((packedMethodAndDst >> 16) & 0xFFFF);
 	int dstV     = (int)(packedMethodAndDst & 0xFFFF);
 	int rhsV     = (int)(packedRhsPcRefund & 0x3FF);
-	int pc       = (int)((packedRhsPcRefund >> 10) & 0x7FF);
-	int refund   = (int)((packedRhsPcRefund >> 21) & 0x7FF);
+	int siteIdx  = (int)((packedRhsPcRefund >> 10) & 0xFFFF);
+	WholeSiteMeta *site = &ctx->bundle->methods[methodId].wholeSites[siteIdx];
+	int pc       = site->pc;
+	int refund   = site->refund;
 
 	int lt = ctx->rvTag[lhsV];
 	int rt = ctx->rvTag[rhsV];
@@ -1844,8 +2350,10 @@ static sljit_sw SLJIT_FUNC helper_dyn_eq(
 	int rhsV     = (int)(packedRhsFlags & 0x3FF);
 	int isStrict = (int)((packedRhsFlags >> 10) & 1);
 	int isNeq    = (int)((packedRhsFlags >> 11) & 1);
-	int pc       = (int)((packedRhsFlags >> 12) & 0x3FF);
-	int refund   = (int)((packedRhsFlags >> 22) & 0x3FF);
+	int siteIdx  = (int)((packedRhsFlags >> 12) & 0xFFFF);
+	WholeSiteMeta *site = &ctx->bundle->methods[methodId].wholeSites[siteIdx];
+	int pc       = site->pc;
+	int refund   = site->refund;
 
 	int lt = ctx->rvTag[lhsV];
 	int rt = ctx->rvTag[rhsV];
@@ -1912,8 +2420,10 @@ static sljit_sw SLJIT_FUNC helper_dyn_cmp(
 	int dstI     = (int)(packedMethodAndDst & 0xFFFF);
 	int rhsV     = (int)(packedRhsCc & 0x3FF);
 	int cc       = (int)((packedRhsCc >> 10) & 0xF);
-	int pc       = (int)((packedRhsCc >> 14) & 0x1FF);
-	int refund   = (int)((packedRhsCc >> 23) & 0x1FF);
+	int siteIdx  = (int)((packedRhsCc >> 14) & 0xFFFF);
+	WholeSiteMeta *site = &ctx->bundle->methods[methodId].wholeSites[siteIdx];
+	int pc       = site->pc;
+	int refund   = site->refund;
 
 	int lt = ctx->rvTag[lhsV];
 	int rt = ctx->rvTag[rhsV];
@@ -2068,7 +2578,18 @@ static bool marshal_one_arg_to_callee(
 		}
 		if (argTag == AVM2_TAG_OBJ && argObj != NULL) {
 			int expVt = callee->paramExpectedVt[paramIdx];
-			if (expVt > 0 && *(hl_type**)argObj == (hl_type*)g_swf_obj_hl_type) {
+			hl_type *at = *(hl_type**)argObj;
+			if ((expVt == -10 && at == g_arr_dyn_type) ||
+			    (expVt == -11 && (at == (hl_type*)g_swf_fn_hl_type || at->kind == HFUN)) ||
+			    (expVt == -12 && at == g_swf_xml_hl_type) ||
+			    (expVt == -13 && at == g_swf_xmllist_hl_type)) {
+				int vi = (*pV)++;
+				nextRvTag[vi] = AVM2_TAG_OBJ;
+				nextRvNum[vi] = 0.0;
+				nextRvObj[vi] = argObj;
+				return true;
+			}
+			if (expVt > 0 && at == (hl_type*)g_swf_obj_hl_type) {
 				Avm2ObjJitHdr *ah = get_obj_jithdr(argObj);
 				if (ah != NULL && ah->wholeVtableId == expVt) {
 					int vi = (*pV)++;
@@ -2166,6 +2687,121 @@ static sljit_sw SLJIT_FUNC helper_call_dyn(
 	} else {
 		rObj = ctx->rp[recvReg];
 		rTag = rObj != NULL ? AVM2_TAG_OBJ : AVM2_TAG_NULL;
+	}
+
+	/* 0. Fast-paths & dedicated handling for extended WholeJit opcode sites (siteKind >= 14) */
+	if (site->siteKind >= 14) {
+		if (site->siteKind == 16) { /* SITE_GET_GLOBAL_SCOPE */
+			void *gObj = ctx->slowIoObjs[35];
+			store_call_return_to_dst(ctx, dstReg, dstKind, gObj != NULL ? AVM2_TAG_OBJ : AVM2_TAG_NULL, 0.0, gObj);
+			return 0;
+		}
+		if (site->siteKind == 14) { /* SITE_GET_SLOT */
+			int slotId = site->namePoolIdx;
+			if (rTag == AVM2_TAG_OBJ && rObj != NULL && rObj != ctx->slowIoObjs[35] && *(hl_type**)rObj == (hl_type*)g_swf_obj_hl_type) {
+				Avm2ObjJitHdr *hdr = get_obj_jithdr(rObj);
+				void *clip = *(void**)((uint8_t*)rObj + g_obj_clip_off);
+				if (hdr != NULL && slotId > 0 && (unsigned)slotId < (unsigned)hdr->slotLen) {
+					int t = hdr->slotTags[slotId];
+					if (t != AVM2_TAG_UNSET && !(clip != NULL && t == AVM2_TAG_NULL)) {
+						ctx->wholeFieldHits++;
+						store_call_return_to_dst(ctx, dstReg, dstKind, t, hdr->slotNums[slotId], t == AVM2_TAG_OBJ ? hdr->slotObjs[slotId] : NULL);
+						return 0;
+					}
+				}
+			}
+		} else if (site->siteKind == 17) { /* SITE_HAS_NEXT2 (packed objV, idxV in namePoolIdx) */
+			int objV = site->namePoolIdx & 0xFFFF;
+			int idxV = (site->namePoolIdx >> 16) & 0xFFFF;
+			int oT = ctx->rvTag[objV];
+			double oN = ctx->rvNum[objV];
+			void *oO = oT == AVM2_TAG_OBJ ? ctx->rvObj[objV] : NULL;
+			int iT = ctx->rvTag[idxV];
+			double iN = ctx->rvNum[idxV];
+			if (oT == AVM2_TAG_NULL || oT == AVM2_TAG_UNDEFINED || oT == AVM2_TAG_UNSET || (oT == AVM2_TAG_OBJ && oO == NULL)) {
+				ctx->rvTag[idxV] = AVM2_TAG_INT; ctx->rvNum[idxV] = 0.0; ctx->rvObj[idxV] = NULL;
+				ctx->rvTag[objV] = AVM2_TAG_NULL; ctx->rvNum[objV] = 0.0; ctx->rvObj[objV] = NULL;
+				store_call_return_to_dst(ctx, dstReg, dstKind, AVM2_TAG_BOOL, 0.0, NULL);
+				return 0;
+			}
+			if (oT == AVM2_TAG_OBJ && *(hl_type**)oO == g_arr_dyn_type && (iT == AVM2_TAG_INT || iT == AVM2_TAG_FLOAT)) {
+				void *base = *(void**)((uint8_t*)oO + g_arr_dyn_inner_off);
+				if (base != NULL) {
+					int32_t len = *(int32_t*)((uint8_t*)base + g_arr_i32_len_off);
+					int32_t nextIdx = (int32_t)iN + 1;
+					bool more = nextIdx <= len;
+					ctx->rvTag[idxV] = AVM2_TAG_INT;
+					ctx->rvNum[idxV] = more ? (double)nextIdx : 0.0;
+					ctx->rvObj[idxV] = NULL;
+					if (!more) {
+						ctx->rvTag[objV] = AVM2_TAG_NULL;
+						ctx->rvNum[objV] = 0.0;
+						ctx->rvObj[objV] = NULL;
+					}
+					store_call_return_to_dst(ctx, dstReg, dstKind, AVM2_TAG_BOOL, more ? 1.0 : 0.0, NULL);
+					return 0;
+				}
+			}
+			*(int32_t*)(ctx->vmState + 48) = oT;
+			*(double*)(ctx->vmState + 56)  = oN;
+			ctx->slowIoObjs[1]             = oO;
+			*(int32_t*)(ctx->vmState + 52) = iT;
+			*(double*)(ctx->vmState + 64)  = iN;
+			ctx->slowIoObjs[2]             = iT == AVM2_TAG_OBJ ? ctx->rvObj[idxV] : NULL;
+			*(int32_t*)(ctx->vmState + 72) = 0;
+			sljit_sw trH = call_whole_slow_host(ctx, WSLOW_CALL_PROP, callerId, metaSiteIdx, site->siteKind, site->pc, site->refund);
+			if (trH != 0) return trH;
+			int newOT = *(int32_t*)(ctx->vmState + 80);
+			ctx->rvTag[objV] = newOT;
+			ctx->rvNum[objV] = *(double*)(ctx->vmState + 88);
+			ctx->rvObj[objV] = newOT == AVM2_TAG_OBJ ? ctx->slowIoObjs[3] : NULL;
+			ctx->slowIoObjs[3] = NULL;
+			ctx->rvTag[idxV] = AVM2_TAG_INT;
+			ctx->rvNum[idxV] = *(double*)(ctx->vmState + 64);
+			ctx->rvObj[idxV] = NULL;
+			int outTH = *(int32_t*)(ctx->vmState + 48);
+			double outNH = *(double*)(ctx->vmState + 56);
+			store_call_return_to_dst(ctx, dstReg, dstKind, outTH, outNH, NULL);
+			return 0;
+		} else if ((site->siteKind == 18 || site->siteKind == 19) && rTag == AVM2_TAG_OBJ && rObj != NULL && *(hl_type**)rObj == g_arr_dyn_type && argCnt == 1) {
+			/* SITE_NEXT_VALUE (18) / SITE_NEXT_NAME (19) fast-path on dense/boxed Array */
+			int32_t aT0; double aN0; void *aO0;
+			extract_flat_arg_val(ctx, caller->callArgsFlat[argOff], &aT0, &aN0, &aO0);
+			if (aT0 == AVM2_TAG_INT) {
+				int32_t idx = (int32_t)aN0 - 1;
+				if (site->siteKind == 19) {
+					store_call_return_to_dst(ctx, dstReg, dstKind, AVM2_TAG_INT, (double)idx, NULL);
+					return 0;
+				}
+				void *base = *(void**)((uint8_t*)rObj + g_arr_dyn_inner_off);
+				if (base != NULL) {
+					int32_t len = *(int32_t*)((uint8_t*)base + g_arr_i32_len_off);
+					if ((unsigned)idx < (unsigned)len) {
+						hl_type *bt = *(hl_type**)base;
+						if (bt == g_arr_i32_type) {
+							int32_t iv = (*(int32_t**)((uint8_t*)base + g_arr_i32_bytes_off))[idx];
+							store_call_return_to_dst(ctx, dstReg, dstKind, AVM2_TAG_INT, (double)iv, NULL);
+							return 0;
+						} else if (bt == g_arr_f64_type) {
+							double fv = (*(double**)((uint8_t*)base + g_arr_f64_bytes_off))[idx];
+							store_call_return_to_dst(ctx, dstReg, dstKind, AVM2_TAG_FLOAT, fv, NULL);
+							return 0;
+						} else if (bt == g_arr_obj_type) {
+							varray *va = *(varray**)((uint8_t*)base + g_arr_obj_arr_off);
+							void *elem = hl_aptr(va, void*)[idx];
+							int32_t eT; double eN; void *eO;
+							unbox_hl_dynamic_to_val(elem, &eT, &eN, &eO);
+							store_call_return_to_dst(ctx, dstReg, dstKind, eT, eN, eO);
+							return 0;
+						}
+					} else {
+						store_call_return_to_dst(ctx, dstReg, dstKind, AVM2_TAG_UNDEFINED, 0.0, NULL);
+						return 0;
+					}
+				}
+			}
+		}
+		goto whole_slow_call_dispatch;
 	}
 
 	/* 1. Try 4-way C-to-C native dispatch IC! */
@@ -2369,6 +3005,7 @@ generic_call_marshal:
 		}
 	}
 
+whole_slow_call_dispatch:
 	/* 2. Slow-path call via Haxe bridge (populates WholeCallWay on cacheable AS3 targets!) */
 	if (argCnt > 28) {
 		*(int32_t*)(ctx->vmState + 0) += site->refund;

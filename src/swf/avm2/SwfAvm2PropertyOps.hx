@@ -43,7 +43,7 @@ class SwfAvm2PropertyOps {
 		}
 		if (Std.isOfType(target, SwfAvm2Record)) {
 			var rec:SwfAvm2Record = cast target;
-			var keys = [for (k in rec.values.keys()) k];
+			var keys = rec.canUseShapeFastPath() ? rec.shape.propNames.copy() : [for (k in rec.values.keys()) k];
 			keys.sort(Reflect.compare);
 			return keys;
 		}
@@ -97,7 +97,7 @@ class SwfAvm2PropertyOps {
 			return (cast target : SwfAvm2Class).has(property);
 		if (Std.isOfType(target, SwfAvm2Record)) {
 			var record:SwfAvm2Record = cast target;
-			if (record.values.exists(property))
+			if (record.canUseShapeFastPath() ? record.shape.has(property) : record.values.exists(property))
 				return true;
 			var pv = getProperty(vm, record, property);
 			return pv != null && !SwfAvm2Undefined.is(pv);
@@ -340,8 +340,13 @@ class SwfAvm2PropertyOps {
 				if (legacy.handled)
 					return legacy.value;
 			}
-			if (record.values.exists(property))
+			if (record.canUseShapeFastPath()) {
+				var rSl = record.shape.getSlot(property);
+				if (rSl >= 0)
+					return record.getShapeSlotBoxed(rSl);
+			} else if (record.values.exists(property)) {
 				return record.values.get(property);
+			}
 			var geometryMethod = SwfAvm2Geometry.method(record, property);
 			if (geometryMethod != null)
 				return geometryMethod;
@@ -399,7 +404,10 @@ class SwfAvm2PropertyOps {
 				return;
 			if (!SwfAvm2Geometry.set(record, property, value)) {
 				vm.refMutatedSinceGc = true;
-				record.values.set(property, value);
+				if (record.canUseShapeFastPath() && property != "__proto__")
+					record.setShapePropBoxed(property, value);
+				else
+					record.values.set(property, value);
 			}
 		} else if (SwfAvm2Builtins.set(target, property, value)) {} else
 			Reflect.setProperty(target, property, value);

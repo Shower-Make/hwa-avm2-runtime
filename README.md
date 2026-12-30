@@ -8,4 +8,4 @@ Hosts provide concrete display, media, resource, font, video, and platform servi
 
 Here_We_Are retains GGPO, battle logic, game-specific rollback policy, hitbox extraction, local display integration, and the game-specific MovieClip bridge.
 
-Start with MIGRATION.md, docs/EXTRACTION_PLAN_20261229.md, and docs/HOST_CAPABILITIES.md. Local Flash 23/35 comparison measurements and raw evidence are in docs/evidence/flash-compare-20261229.
+Start with MIGRATION.md, docs/EXTRACTION_PLAN_20261229.md, and docs/HOST_CAPABILITIES.md. The [WholeJIT 0.2.0 report](docs/evidence/wholejit-20261230/README.md) includes three local Flash 23 and Flash 35 runs, a paired baseline comparison, and static coverage. The [December 29 captures](docs/evidence/flash-compare-20261229) remain as historical evidence.

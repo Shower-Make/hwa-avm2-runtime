@@ -8,6 +8,8 @@ import swf.avm2.SwfAbcModule.AbcClassInfo;
 import swf.avm2.SwfAbcModule.Avm2DecodedBody;
 import swf.avm2.SwfAbcModule.Avm2Op as Op;
 import swf.avm2.SwfAbcModule.ResolvedNameKind;
+import swf.avm2.SwfAvm2ArenaOps;
+import swf.avm2.SwfAvm2Arguments;
 import swf.avm2.SwfAvm2Array;
 import swf.avm2.SwfAvm2Builtins;
 import swf.avm2.SwfAvm2CallOps;
@@ -87,6 +89,10 @@ class WholeMethodCompiled {
 	public var bundlePtr:Null<HlBytes> = null;
 	public var methodSlot:Int = -1;
 	public var hasLateWrite:Bool = false;
+	public var isStaticMethod:Bool = false;
+	public var hasEntryScope:Bool = false;
+	public var hasInnerScopes:Bool = false;
+	public var isVariadic:Bool = false;
 	public final writtenPropNames:Array<String> = [];
 	public final boundCallees:Array<WholeMethodCompiled> = [];
 
@@ -134,6 +140,32 @@ class SwfWholeJit {
 	static inline var SITE_IS_TYPE = 9;
 	static inline var SITE_AS_TYPE = 10;
 	static inline var SITE_COERCE_TYPE = 11;
+	static inline var SITE_DYN_OP = 13;
+	static inline var SITE_GET_SLOT = 14;
+	static inline var SITE_SET_SLOT = 15;
+	static inline var SITE_GET_GLOBAL_SCOPE = 16;
+	static inline var SITE_HAS_NEXT2 = 17;
+	static inline var SITE_NEXT_VALUE = 18;
+	static inline var SITE_NEXT_NAME = 19;
+	static inline var SITE_HAS_NEXT = 20;
+	static inline var SITE_OP_IS = 21;
+	static inline var SITE_OP_AS = 22;
+	static inline var SITE_INSTANCE_OF = 23;
+	static inline var SITE_OP_IN = 24;
+	static inline var SITE_DELETE_PROP = 25;
+	static inline var SITE_CALL_STACK = 26;
+	static inline var SITE_CONSTRUCT = 27;
+	static inline var SITE_CONSTRUCT_SUPER = 28;
+	static inline var SITE_GET_SUPER = 29;
+	static inline var SITE_SET_SUPER = 30;
+	static inline var SITE_APPLY_TYPE = 31;
+	static inline var SITE_THROW = 32;
+	static inline var SITE_NEW_ACTIVATION = 33;
+	static inline var SITE_NEW_FUNCTION = 34;
+	static inline var SITE_MOPS = 35;
+	static inline var SITE_NEW_OBJ_DYN = 36;
+	static inline var SITE_NEW_ARR_DYN = 37;
+	static inline var SITE_CALL_VARARGS = 38;
 
 	static inline var WAY_FIXED_SLOT = 1;
 	static inline var WAY_DYN_SHAPE = 2;
@@ -188,7 +220,7 @@ class SwfWholeJit {
 		var allPinnedObjs:Array<Dynamic> = [];
 
 		for (plan in mixedPlans) {
-			if (plan == null || plan.initializer || plan.isStatic)
+			if (plan == null || (plan.initializer && plan.isStatic))
 				continue;
 			var wc = tryLowerWholeMethod(module, cls, plan);
 			if (wc != null) {
@@ -319,43 +351,104 @@ class SwfWholeJit {
 		return wBundle;
 	}
 
+	public static function canLowerPlan(module:SwfAbcModule, cls:Null<AbcClassInfo>, plan:MixedPlan):Bool {
+		if (plan == null || (plan.initializer && plan.isStatic))
+			return false;
+		return tryLowerWholeMethod(module, cls, plan) != null;
+	}
+
 	static function tryLowerWholeMethod(module:SwfAbcModule, cls:Null<AbcClassInfo>, plan:MixedPlan):Null<WholeMethodCompiled> {
 		var body = plan.method.body;
 		var n = body.opCount;
-		if (n < 2 || n > SwfMixedJit.MAX_BODY_OPS || body.handlers.length != 0 || plan.guardedCalls != 0)
+		if (n < 2 || n > SwfMixedJit.MAX_BODY_OPS)
 			return null;
-		if (body.needsArguments || body.needsRest || body.paramCount > 28)
+		if ((body.needsArguments && body.needsRest) || body.paramCount > 27)
+			return null;
+		var hasHandlers = body.handlers.length > 0;
+		if (hasHandlers && body.numRegs > 33)
 			return null;
 
 		var tape = body.tape;
 		var targets = [for (_ in 0...n + 1) false];
 		targets[0] = true;
+		var hasInnerScopes = false;
+		var hasClosureOp = false;
 
-		// 1. Pre-scan opcodes: reject closure/activation/with/for..in/MOPS/throw/super-get-set bodies
+		// 1. Pre-scan opcodes & verify static scope depth at every reachable instruction
+		var scopeAt = [for (_ in 0...n + 1) -1];
+		scopeAt[0] = 0;
+		var maxScopeDepth = 0;
+		var work = [0];
+		while (work.length > 0) {
+			var wpc = work.pop();
+			if (wpc < 0 || wpc >= n || plan.heights[wpc] < 0) continue;
+			var sc = scopeAt[wpc];
+			var wop = tape[wpc << 2];
+			var wa = tape[(wpc << 2) + 1];
+			var wb = tape[(wpc << 2) + 2];
+			var nextSc = sc;
+			if (wop == Op.PUSH_SCOPE) {
+				nextSc = sc + 1;
+				if (nextSc > 8) return null;
+				if (nextSc > maxScopeDepth) maxScopeDepth = nextSc;
+			} else if (wop == Op.POP_SCOPE) {
+				nextSc = sc - 1;
+				if (nextSc < 0) return null;
+			} else if (wop == Op.PUSH_WITH) {
+				return null;
+			}
+			var succs:Array<Int> = [];
+			if (wop == Op.JUMP) {
+				succs.push(wa);
+				if (wb != Op.J_ALWAYS) succs.push(wpc + 1);
+			} else if (wop == Op.SWITCH) {
+				succs.push(wa);
+				if (wb >= 0 && wb < body.switchTables.length)
+					for (t in body.switchTables[wb]) succs.push(t);
+			} else if (wop != Op.RET_VOID && wop != Op.RET_VALUE && wop != Op.THROW) {
+				succs.push(wpc + 1);
+			}
+			for (sp in succs) {
+				if (sp < 0 || sp > n) return null;
+				if (scopeAt[sp] < 0) {
+					scopeAt[sp] = nextSc;
+					if (sp < n) work.push(sp);
+				} else if (scopeAt[sp] != nextSc) {
+					return null;
+				}
+			}
+		}
+
 		for (pc in 0...n) {
-			if (plan.heights[pc] < 0)
-				continue; // unreachable dead instructions after terminal jump/return
+			if (plan.heights[pc] < 0 || scopeAt[pc] < 0)
+				continue;
 			var base = pc << 2;
 			var op = tape[base];
 			var a = tape[base + 1];
 			var b = tape[base + 2];
 			switch (op) {
-				case Op.THROW, Op.GET_SUPER, Op.SET_SUPER, Op.PUSH_WITH, Op.NEXT_NAME, Op.HAS_NEXT, Op.NEXT_VALUE, Op.HAS_NEXT2,
-					Op.NEW_FUNCTION, Op.CALL_STACK, Op.CALL_METHOD, Op.CALL_STATIC, Op.CONSTRUCT_SUPER, Op.APPLY_TYPE,
-					Op.NEW_ACTIVATION, Op.NEW_CLASS, Op.GET_DESCENDANTS, Op.NEW_CATCH, Op.FIND_DEF, Op.DELETE_PROP,
-					Op.SET_THIS, Op.GET_OUTER_SCOPE, Op.ESC_XELEM, Op.ESC_XATTR, Op.CHECK_FILTER, Op.UNSUPPORTED:
+				case Op.PUSH_WITH, Op.CALL_METHOD, Op.CALL_STATIC, Op.NEW_CLASS, Op.GET_DESCENDANTS,
+					Op.NEW_CATCH, Op.FIND_DEF, Op.SET_THIS, Op.GET_OUTER_SCOPE,
+					Op.ESC_XELEM, Op.ESC_XATTR, Op.CHECK_FILTER, Op.UNSUPPORTED:
 					return null;
-				case Op.MOPS_LI8, Op.MOPS_LI16, Op.MOPS_LI32, Op.MOPS_LF32, Op.MOPS_LF64,
-					Op.MOPS_SI8, Op.MOPS_SI16, Op.MOPS_SI32, Op.MOPS_SF32, Op.MOPS_SF64:
+				case Op.SET_LOCAL if (a == 0):
 					return null;
-				case Op.PUSH_SCOPE:
-					// Allow standard entry prologue `0: GET_THIS, 1: PUSH_SCOPE` with no inner scope manipulation
-					if (pc != 1 || tape[0] != Op.GET_THIS || targets[1])
+				case Op.NEW_FUNCTION:
+					if (a != body.unitIndex || b < 0 || !module.hasMethodBody(a, b))
 						return null;
+					hasClosureOp = true;
+				case Op.PUSH_SCOPE:
+					if (pc != 1 || tape[0] != Op.GET_THIS || targets[1])
+						hasInnerScopes = true;
 				case Op.POP_SCOPE:
-					return null;
+					hasInnerScopes = true;
 				case Op.GET_SCOPE_OBJ:
+					if (a < 0 || a >= scopeAt[pc])
+						return null;
 					if (a != 0)
+						hasInnerScopes = true;
+				case Op.HAS_NEXT2:
+					if (a <= 0 || b <= 0 || a >= body.numRegs || b >= body.numRegs || a == b)
 						return null;
 				case Op.JUMP:
 					if (a < 0 || a >= n) return null;
@@ -369,12 +462,13 @@ class SwfWholeJit {
 						if (t < 0 || t >= n) return null;
 						targets[t] = true;
 					}
-				case Op.FIND_PROP, Op.GET_LEX, Op.GET_PROP, Op.SET_PROP, Op.CALL_PROP, Op.CALL_SUPER, Op.CONSTRUCT_PROP:
+				case Op.FIND_PROP, Op.GET_LEX, Op.GET_PROP, Op.SET_PROP, Op.CALL_PROP, Op.CALL_SUPER, Op.CONSTRUCT_PROP,
+					Op.DELETE_PROP, Op.GET_SUPER, Op.SET_SUPER:
 					if (a < 0 || a >= body.namePool.length) return null;
 					var nk = body.namePool[a];
 					switch (nk) {
-						case RQName(_, _, _), RMulti(_, _):
-						case RLate(_) if (op == Op.GET_PROP || op == Op.SET_PROP):
+						case RQName(_, _, _), RMulti(_, _) if ((op != Op.GET_SUPER && op != Op.SET_SUPER) || body.nameStaticFlags[a] != 0):
+						case RLate(_) if (op == Op.GET_PROP || op == Op.SET_PROP || op == Op.DELETE_PROP):
 						default:
 							return null;
 					}
@@ -382,17 +476,24 @@ class SwfWholeJit {
 			}
 		}
 
-		var hasEntryScope = n >= 2 && tape[0] == Op.GET_THIS && tape[4] == Op.PUSH_SCOPE && !targets[1];
-		var receiverIsClip = cls == null || cls.isSubtypeOf("flash.display.DisplayObject");
+		var isStaticMethod = plan.isStatic;
+		var hasEntryScope = !hasInnerScopes && !hasClosureOp && n >= 2 && tape[0] == Op.GET_THIS && tape[4] == Op.PUSH_SCOPE && !targets[1];
+		var receiverIsClip = !isStaticMethod && (cls == null || cls.isSubtypeOf("flash.display.DisplayObject"));
 
-		// 2. Classify formal parameters & infer unboxed local register banks (`JInt`, `JBool`, `JFloat`, `JObj(String)`, `JDyn`)
+		// 2. Classify formal parameters (plus optional rest/arguments slot) & infer unboxed local register banks
 		var numRegs = body.numRegs;
-		var paramCount = body.paramCount;
+		var isVariadic = body.needsRest || body.needsArguments;
+		var formalCount = body.paramCount;
+		var paramCount = formalCount + (isVariadic ? 1 : 0);
 		var regWriteMask = [for (_ in 0...numRegs) 0]; // bit0=Int, bit1=Bool, bit2=Float, bit3=Str, bit4=Other/Killed
-		var regKilled = [for (_ in 0...numRegs) false];
+		var regKilled = [for (_ in 0...numRegs) hasHandlers];
 
 		for (pi in 0...paramCount) {
 			var r = pi + 1;
+			if (pi >= formalCount || hasHandlers) {
+				regWriteMask[r] = 16;
+				continue;
+			}
 			var tc = pi < body.paramTypeCodes.length ? body.paramTypeCodes[pi] : V.TYPE_ANY;
 			regWriteMask[r] = switch (tc) {
 				case V.TYPE_INT: 1;
@@ -414,6 +515,9 @@ class SwfWholeJit {
 			if (op == Op.KILL_REG && a > 0 && a < numRegs) {
 				regKilled[a] = true;
 				regWriteMask[a] |= 16;
+			} else if (op == Op.HAS_NEXT2) {
+				if (a > 0 && a < numRegs) { regKilled[a] = true; regWriteMask[a] |= 16; }
+				if (b > 0 && b < numRegs) { regKilled[b] = true; regWriteMask[b] |= 16; }
 			} else if (op == Op.INCR_LOCAL || op == Op.DECR_LOCAL) {
 				if (a > 0 && a < numRegs)
 					regWriteMask[a] |= (b != 0 ? 1 : 4);
@@ -469,14 +573,21 @@ class SwfWholeJit {
 
 		for (pi in 0...paramCount) {
 			var r = pi + 1;
-			var tc = pi < body.paramTypeCodes.length ? body.paramTypeCodes[pi] : V.TYPE_ANY;
+			var isVarSlot = pi >= formalCount;
+			var tc = (!isVarSlot && pi < body.paramTypeCodes.length) ? body.paramTypeCodes[pi] : V.TYPE_ANY;
 			var wm = regWriteMask[r];
 			var expVt = 0;
-			if (tc == V.TYPE_CUSTOM && pi < body.paramTypeNames.length) {
-				var tCls = module.classesByName.get(body.paramTypeNames[pi]);
-				// Only fast-guard exact final/leaf class vtable in C; subclasses fall back or use whole slow check
-				if (tCls != null && tCls.isFinal)
-					expVt = tCls.vtableId;
+			if (!isVarSlot && tc == V.TYPE_CUSTOM && pi < body.paramTypeNames.length) {
+				var ptn = body.paramTypeNames[pi];
+				if (ptn == "Array") expVt = -10;
+				else if (ptn == "Function") expVt = -11;
+				else if (ptn == "XML") expVt = -12;
+				else if (ptn == "XMLList") expVt = -13;
+				else {
+					var tCls = module.classesByName.get(ptn);
+					if (tCls != null && tCls.isFinal)
+						expVt = tCls.vtableId;
+				}
 			}
 			paramTypeCodes.push(tc);
 			paramExpVt.push(expVt);
@@ -550,10 +661,15 @@ class SwfWholeJit {
 			default: V.TAG_OBJ;
 		};
 
-		var rm = new SwfRegMethod(plan.method.name, body.methodIndex, body, paramKinds, retKind, retTag, false, paramExpVt);
-		var minArgs = body.optStartParam >= 0 && body.optStartParam <= paramCount ? body.optStartParam : paramCount;
+		var rm = new SwfRegMethod(plan.method.name, body.methodIndex, body, paramKinds, retKind, retTag, isStaticMethod, paramExpVt);
+		var baseMinArgs = body.optStartParam >= 0 && body.optStartParam <= formalCount ? body.optStartParam : formalCount;
+		var minArgs = isVariadic ? (baseMinArgs + 1) : baseMinArgs;
 		var minWholeGas = n * 2 > 256 ? n * 2 : 256;
 		var wc = new WholeMethodCompiled(plan, rm, cls, minArgs, minWholeGas, receiverIsClip);
+		wc.isStaticMethod = isStaticMethod;
+		wc.hasEntryScope = hasEntryScope;
+		wc.hasInnerScopes = hasInnerScopes || hasClosureOp;
+		wc.isVariadic = isVariadic;
 		wc.numLocalValRegs = numLocalValRegs;
 		for (tc in paramTypeCodes)
 			wc.paramTypeCodes.push(tc);
@@ -567,7 +683,7 @@ class SwfWholeJit {
 		}
 
 		for (pi in 0...paramCount) {
-			if (body.optStartParam >= 0 && pi >= body.optStartParam) {
+			if (pi < formalCount && body.optStartParam >= 0 && pi >= body.optStartParam) {
 				var oi = pi - body.optStartParam;
 				var ot = body.optTags[oi];
 				var on = body.optNums[oi];
@@ -596,14 +712,20 @@ class SwfWholeJit {
 				maxJoinHeight = plan.heights[pc];
 		}
 		var joinStackVRegs = [for (_ in 0...maxJoinHeight) numValRegs++];
+		var scopeVRegs = [for (_ in 0...(wc.hasInnerScopes ? maxScopeDepth : 0)) numValRegs++];
 
 		// Precompute basic-block end PCs so every instruction at `pc` knows exact `refund = blockEnd - 1 - pc`
 		var blockEndOf = [for (_ in 0...n) n];
 		var curEnd = n;
 		var pScan = n - 1;
 		while (pScan >= 0) {
+			if (plan.heights[pScan] < 0 || scopeAt[pScan] < 0) {
+				curEnd = pScan;
+				pScan--;
+				continue;
+			}
 			var opS = tape[pScan << 2];
-			if (opS == Op.JUMP || opS == Op.SWITCH || opS == Op.RET_VOID || opS == Op.RET_VALUE)
+			if (opS == Op.JUMP || opS == Op.SWITCH || opS == Op.RET_VOID || opS == Op.RET_VALUE || opS == Op.THROW)
 				curEnd = pScan + 1;
 			blockEndOf[pScan] = curEnd;
 			if (targets[pScan])
@@ -702,13 +824,21 @@ class SwfWholeJit {
 		}
 
 		function isOwnedByThisOnScope(name:String):Bool {
-			if (cls == null) return false;
+			if (cls == null || wc.hasInnerScopes) return false;
+			if (isStaticMethod) {
+				return cls.staticSlotsByName.exists(name) || cls.staticSetters.exists(name)
+					|| cls.staticGetters.exists(name) || cls.staticMethods.exists(name);
+			}
 			if (cls.slotsByName.exists(name) || cls.setters.exists(name) || cls.getters.exists(name) || cls.methods.exists(name))
 				return true;
 			if (receiverIsClip && (SwfAvm2DisplayOps.classifyClipReadProp(name) != 0 || SwfAvm2DisplayOps.classifyClipWriteProp(name) != 0))
 				return true;
 			return false;
 		}
+
+		var thisSlotsByName = cls == null ? null : (isStaticMethod ? cls.staticSlotsByName : cls.slotsByName);
+		var thisSlotsById = cls == null ? null : (isStaticMethod ? cls.staticSlotsById : cls.slotsById);
+		var thisGetters = cls == null ? null : (isStaticMethod ? cls.staticGetters : cls.getters);
 
 		function toVReg(sv:WStackVal, pc:Int, refund:Int, ?reuseDst:Int):Int {
 			var dst = reuseDst != null ? reuseDst : allocV();
@@ -739,8 +869,10 @@ class SwfWholeJit {
 						emit(R.LEX_GET_V, dst, sIdxF, 0);
 					}
 				case WKGlobal:
-					// Rarely materialized directly; resolved via LEX_GET if needed
-					emit(R.CONST_VAL, dst, V.TAG_NULL, 0);
+					var csG = rm.callArgs.length;
+					rm.callArgs.push([]);
+					var msG = addWholeSite(SITE_GET_GLOBAL_SCOPE, pc, refund, -1, "", null, 1);
+					emit(R.CALL_DYN, dst, (2 << 16) | (JitValKind.JDyn << 18), (csG & 0xFFFF) | ((msG & 0xFFFF) << 16));
 				case WKCastLex(_, nIdx):
 					// Materializing FIND_PROP_STRICT across a branch/join (e.g. `Number(time || 0)`) must yield the scope PropertyRef holder, NOT SwfAvm2Class!
 					var sIdxC = addWholeSite(SITE_LEX_GET, pc, refund, nIdx, body.nameLocals[nIdx], body.namePackages[nIdx], 16 | 32);
@@ -861,8 +993,52 @@ class SwfWholeJit {
 			}
 		}
 
+		function emitExtSiteCall(
+			sKind:Int,
+			pc:Int,
+			refund:Int,
+			nameOrExtra:Int,
+			propName:String,
+			pkgs:Null<Array<String>>,
+			sFlags:Int,
+			packedRecv:Int,
+			flatArgs:Array<Int>,
+			dstKind:Int,
+			dstReg:Int
+		):Void {
+			var csIdx = rm.callArgs.length;
+			rm.callArgs.push(flatArgs);
+			var msIdx = addWholeSite(sKind, pc, refund, nameOrExtra, propName, pkgs, sFlags);
+			var rReg = packedRecv & 0xFFFF;
+			var isVR = (packedRecv >> 16) & 3;
+			emit(R.CALL_DYN, dstReg, (rReg & 0xFFFF) | (isVR << 16) | (dstKind << 18), (csIdx & 0xFFFF) | ((msIdx & 0xFFFF) << 16));
+		}
+
+		function emitChunkedArgArray(argVals:Array<WStackVal>, pc:Int, refund:Int):Int {
+			var totalA = argVals.length;
+			var dstArrV = allocV();
+			var firstChunk = totalA > 28 ? 28 : totalA;
+			var batch0:Array<Int> = [for (i in 0...firstChunk) packCallArg(argVals[i], pc, refund)];
+			emitExtSiteCall(SITE_NEW_ARR_DYN, pc, refund, firstChunk, "", null, 1, 2 << 16, batch0, JitValKind.JDyn, dstArrV);
+			var offA = firstChunk;
+			while (offA < totalA) {
+				var chunkN = (totalA - offA) > 28 ? 28 : (totalA - offA);
+				var batchN:Array<Int> = [for (i in 0...chunkN) packCallArg(argVals[offA + i], pc, refund)];
+				emitExtSiteCall(SITE_NEW_ARR_DYN, pc, refund, chunkN, "", null, 64, (1 << 16) | (dstArrV & 0xFFFF), batchN, JitValKind.JVoid, -1);
+				offA += chunkN;
+			}
+			return dstArrV;
+		}
+
+		function appendActiveScopeArgs(flatArgs:Array<Int>, curSc:Int):Void {
+			if (wc.hasInnerScopes && curSc > 0) {
+				for (si in 0...curSc)
+					flatArgs.push((JitValKind.JDyn << 16) | (scopeVRegs[si] & 0xFFFF));
+			}
+		}
+
 		for (pc in 0...n) {
-			if (plan.heights[pc] < 0)
+			if (plan.heights[pc] < 0 || scopeAt[pc] < 0)
 				continue;
 
 			if (targets[pc]) {
@@ -905,7 +1081,7 @@ class SwfWholeJit {
 				case Op.DUP:
 					var top = stack[stack.length - 1];
 					switch (top) {
-						case WKInt(_), WKBool(_), WKFloat(_), WKStr(_, _), WKThis, WKDyn(_):
+						case WKInt(_), WKBool(_), WKFloat(_), WKStr(_, _), WKThis, WKFindThis(_, _), WKDyn(_):
 							stack.push(top);
 						default:
 							var vr = toVReg(stack.pop(), pc, refund);
@@ -918,11 +1094,30 @@ class SwfWholeJit {
 					stack.push(v1);
 					stack.push(v2);
 
-				case Op.GET_THIS, Op.GET_SCOPE_OBJ:
+				case Op.GET_THIS:
 					stack.push(WKThis);
 
+				case Op.GET_SCOPE_OBJ:
+					if (!wc.hasInnerScopes && a == 0) {
+						stack.push(WKThis);
+					} else {
+						var scTmp = allocV();
+						emit(R.MOV_V, scTmp, scopeVRegs[a], 0);
+						stack.push(WKDyn(scTmp));
+					}
+
+				case Op.PUSH_SCOPE:
+					var scVal = stack.pop();
+					var scSlot = scopeAt[pc];
+					toVReg(scVal, pc, refund, scopeVRegs[scSlot]);
+
+				case Op.POP_SCOPE:
+					var popSlot = scopeAt[pc] - 1;
+					if (popSlot >= 0 && popSlot < scopeVRegs.length)
+						emit(R.CONST_VAL, scopeVRegs[popSlot], V.TAG_NULL, 0);
+
 				case Op.GET_GLOBAL_SCOPE:
-					return null; // rare direct global scope object manipulation
+					stack.push(WKGlobal);
 
 				case Op.PUSH_NULL:
 					var vr = allocV();
@@ -1203,8 +1398,9 @@ class SwfWholeJit {
 							var lv = toVReg(lhs, pc, refund);
 							var rv = toVReg(rhs, pc, refund);
 							var dv = allocV();
-							if (rv >= 1024 || pc >= 2048 || refund >= 2048) return null;
-							emit(R.DYN_ADD, dv, lv, (rv & 0x3FF) | ((pc & 0x7FF) << 10) | ((refund & 0x7FF) << 21));
+							var addSite = addWholeSite(SITE_DYN_OP, pc, refund, -1, "", null, 0);
+							if (rv >= 1024 || addSite >= 65536) return null;
+							emit(R.DYN_ADD, dv, lv, (rv & 0x3FF) | ((addSite & 0xFFFF) << 10));
 							stack.push(WKDyn(dv));
 					}
 
@@ -1225,9 +1421,10 @@ class SwfWholeJit {
 							default:
 								var lv = toVReg(lhs, pc, refund);
 								var rv = toVReg(rhs, pc, refund);
-								if (rv >= 1024 || pc >= 1024 || refund >= 1024) return null;
+								var eqSite = addWholeSite(SITE_DYN_OP, pc, refund, -1, "", null, 0);
+								if (rv >= 1024 || eqSite >= 65536) return null;
 								var strictBit = op == Op.OP_PHYSEQ ? 1 : 0;
-								emit(R.DYN_EQ, dB, lv, (rv & 0x3FF) | (strictBit << 10) | ((pc & 0x3FF) << 12) | ((refund & 0x3FF) << 22));
+								emit(R.DYN_EQ, dB, lv, (rv & 0x3FF) | (strictBit << 10) | ((eqSite & 0xFFFF) << 12));
 						}
 					} else {
 						var cc = switch (op) {
@@ -1246,34 +1443,37 @@ class SwfWholeJit {
 							default:
 								var lv = toVReg(lhs, pc, refund);
 								var rv = toVReg(rhs, pc, refund);
-								if (rv >= 1024 || pc >= 512 || refund >= 512) return null;
-								emit(R.DYN_CMP, dB, lv, (rv & 0x3FF) | (cc << 10) | ((pc & 0x1FF) << 14) | ((refund & 0x1FF) << 23));
+								var cmpSite = addWholeSite(SITE_DYN_OP, pc, refund, -1, "", null, 0);
+								if (rv >= 1024 || cmpSite >= 65536) return null;
+								emit(R.DYN_CMP, dB, lv, (rv & 0x3FF) | (cc << 10) | ((cmpSite & 0xFFFF) << 14));
 						}
 					}
 					stack.push(WKBool(dB));
 
 				case Op.FIND_PROP:
-					var propName = body.nameLocals[a];
-					var strict = b != 0;
-					if ((propName == "int" || propName == "Number" || propName == "uint" || propName == "Boolean")
-						&& canLexCastSafely(propName)) {
-						stack.push(WKCastLex(propName, a));
-					} else if (isOwnedByThisOnScope(propName)) {
-						stack.push(WKFindThis(a, strict));
+					var isStrict = b != 0;
+					var fName = body.nameLocals[a];
+					if (!wc.hasInnerScopes && fName == "Math" && canLexCastSafely("Math")) {
+						stack.push(WKMathLex(a));
+					} else if (!wc.hasInnerScopes && (fName == "int" || fName == "Number" || fName == "uint" || fName == "Boolean") && canLexCastSafely(fName)) {
+						stack.push(WKCastLex(fName, a));
+					} else if (!wc.hasInnerScopes) {
+						stack.push(WKFindThis(a, isStrict));
 					} else {
-						// Could target global / static / imported package function -> keep lexical call or reject non-this global write
-						var nextOp = pc + 1 < n ? tape[(pc + 1) << 2] : -1;
-						// Check if consumed by a CALL_PROP / CONSTRUCT_PROP (lexical call)
-						stack.push(WKFindThis(a, strict));
+						var scArgsF:Array<Int> = [];
+						appendActiveScopeArgs(scArgsF, scopeAt[pc]);
+						var dVF = allocV();
+						emitExtSiteCall(SITE_LEX_GET, pc, refund, a, fName, body.namePackages[a], 16 | (isStrict ? 32 : 0), 2 << 16, scArgsF, JitValKind.JDyn, dVF);
+						stack.push(WKDyn(dVF));
 					}
 
 				case Op.GET_LEX:
 					var lexName = body.nameLocals[a];
-					if (lexName == "Math" && canLexCastSafely("Math")) {
+					if (!wc.hasInnerScopes && lexName == "Math" && canLexCastSafely("Math")) {
 						stack.push(WKMathLex(a));
-					} else if (cls != null && cls.slotsByName.exists(lexName)) {
+					} else if (!wc.hasInnerScopes && thisSlotsByName != null && thisSlotsByName.exists(lexName)) {
 						wc.directFieldReads++;
-						var st = cls.slotsByName.get(lexName);
+						var st = thisSlotsByName.get(lexName);
 						if (st.typeCode == V.TYPE_INT) {
 							var ir = allocI();
 							emit(R.GET_SLOT_I, ir, st.slotId, 0);
@@ -1291,11 +1491,31 @@ class SwfWholeJit {
 							emit(R.GET_SLOT_V, vr, st.slotId, (pc & 0xFFFF) | ((refund & 0xFFFF) << 16));
 							stack.push(WKDyn(vr));
 						}
-					} else {
+					} else if (!wc.hasInnerScopes && receiverIsClip && cls != null && !cls.getters.exists(lexName)
+						&& !cls.staticSlotsByName.exists(lexName) && !cls.staticGetters.exists(lexName)
+						&& (lexName == "x" || lexName == "y" || lexName == "scaleX" || lexName == "scaleY" || lexName == "rotation" || lexName == "alpha")) {
+						var sIdxL = addWholeSite(SITE_PROP_GET, pc, refund, a, lexName, body.namePackages[a], 0);
+						var dFL = allocF();
+						emit(R.PROP_GET_F, dFL, 2 << 16, sIdxL);
+						stack.push(WKFloat(dFL));
+					} else if (!wc.hasInnerScopes && receiverIsClip && cls != null && !cls.getters.exists(lexName)
+						&& !cls.staticSlotsByName.exists(lexName) && !cls.staticGetters.exists(lexName)
+						&& (lexName == "currentFrame" || lexName == "totalFrames")) {
+						var sIdxI = addWholeSite(SITE_PROP_GET, pc, refund, a, lexName, body.namePackages[a], 0);
+						var dIL = allocI();
+						emit(R.PROP_GET_I, dIL, 2 << 16, sIdxI);
+						stack.push(WKInt(dIL));
+					} else if (!wc.hasInnerScopes) {
 						var sIdx = addWholeSite(SITE_LEX_GET, pc, refund, a, lexName, body.namePackages[a], 2);
 						var vr = allocV();
 						emit(R.LEX_GET_V, vr, sIdx, 0);
 						stack.push(WKDyn(vr));
+					} else {
+						var scArgsL:Array<Int> = [];
+						appendActiveScopeArgs(scArgsL, scopeAt[pc]);
+						var dVLx = allocV();
+						emitExtSiteCall(SITE_LEX_GET, pc, refund, a, lexName, body.namePackages[a], 2, 2 << 16, scArgsL, JitValKind.JDyn, dVLx);
+						stack.push(WKDyn(dVLx));
 					}
 
 				case Op.GET_PROP:
@@ -1334,9 +1554,9 @@ class SwfWholeJit {
 								default:
 							}
 						}
-						if (isThisRecv && cls != null && cls.slotsByName.exists(propName)) {
+						if (isThisRecv && thisSlotsByName != null && thisSlotsByName.exists(propName)) {
 							wc.directFieldReads++;
-							var st = cls.slotsByName.get(propName);
+							var st = thisSlotsByName.get(propName);
 							if (st.typeCode == V.TYPE_INT) {
 								var ir = allocI();
 								emit(R.GET_SLOT_I, ir, st.slotId, 0);
@@ -1397,24 +1617,19 @@ class SwfWholeJit {
 						wc.addWrittenProp(propName);
 						var valS = stack.pop();
 						var recvS = stack.pop();
-						// If receiver came from FIND_PROP of a non-owned global/static name, fall back to MixedInvocation
-						switch (recvS) {
-							case WKFindThis(_, _) if (!isOwnedByThisOnScope(propName) && (cls == null || cls.isSealed)):
-								return null;
-							default:
-						}
 						var isThisRecv = switch (recvS) {
 							case WKThis: true;
 							case WKFindThis(_, _): isOwnedByThisOnScope(propName);
 							default: false;
 						};
-						if (isThisRecv && cls != null && cls.slotsByName.exists(propName)) {
+						if (isThisRecv && thisSlotsByName != null && thisSlotsByName.exists(propName) && !thisSlotsByName.get(propName).isConst) {
 							wc.directFieldReads++;
-							var st = cls.slotsByName.get(propName);
+							var st = thisSlotsByName.get(propName);
 							rm.recordWrittenSlot(st.slotId);
 							var vV = toVReg(valS, pc, refund);
-							if (pc >= 8192 || refund >= 16384) return null;
-							var packedMeta = (pc & 0x1FFF) | ((refund & 0x3FFF) << 13) | ((st.typeCode & 0xF) << 28);
+							var ssSite = addWholeSite(SITE_DYN_OP, pc, refund, st.slotId, propName, null, 0);
+							if (ssSite >= 0x07FFFFFF) return null;
+							var packedMeta = (ssSite & 0x07FFFFFF) | ((st.typeCode & 0xF) << 28);
 							emit(R.SET_SLOT_V, st.slotId, vV, packedMeta);
 						} else {
 							if (isThisRecv) rm.writesAnySlot = true;
@@ -1435,21 +1650,26 @@ class SwfWholeJit {
 					}
 
 				case Op.NEW_OBJECT:
-					if (a < 0 || a > 16) return null;
+					if (a < 0) return null;
+					var keys:Array<WStackVal> = [];
 					var vals:Array<WStackVal> = [];
 					var constKeys:Array<String> = [];
-					var allConstKeys = true;
+					var allConstKeys = a <= 16;
+					keys.resize(a);
 					vals.resize(a);
-					constKeys.resize(a);
+					if (allConstKeys) constKeys.resize(a);
 					var ki = a - 1;
 					while (ki >= 0) {
 						vals[ki] = stack.pop();
 						var kVal = stack.pop();
-						switch (kVal) {
-							case WKStr(_, ct) if (ct != null):
-								constKeys[ki] = ct;
-							default:
-								allConstKeys = false;
+						keys[ki] = kVal;
+						if (allConstKeys) {
+							switch (kVal) {
+								case WKStr(_, ct) if (ct != null):
+									constKeys[ki] = ct;
+								default:
+									allConstKeys = false;
+							}
 						}
 						ki--;
 					}
@@ -1470,19 +1690,41 @@ class SwfWholeJit {
 						if (sh != null)
 							shapeConstIdx = internObjConst(sh);
 					}
-					if (shapeConstIdx < 0)
-						return null; // duplicate or dynamic keys use standard MixedInvocation
-					var flatArgs:Array<Int> = [];
-					for (i in 0...a)
-						flatArgs.push(packCallArg(vals[i], pc, refund));
-					var csIdx = rm.callArgs.length;
-					rm.callArgs.push(flatArgs);
-					var dstV = allocV();
-					emit(R.NEW_REC, dstV, shapeConstIdx, csIdx);
-					stack.push(WKDyn(dstV));
+					if (shapeConstIdx >= 0) {
+						var flatArgs:Array<Int> = [];
+						for (i in 0...a)
+							flatArgs.push(packCallArg(vals[i], pc, refund));
+						var csIdx = rm.callArgs.length;
+						rm.callArgs.push(flatArgs);
+						var dstV = allocV();
+						emit(R.NEW_REC, dstV, shapeConstIdx, csIdx);
+						stack.push(WKDyn(dstV));
+					} else {
+						// Dynamic/branch-merged keys, duplicate keys, or >16 fields: chunk into <=14 pairs (=28 args) per call
+						var dstV = allocV();
+						var firstPairs = a > 14 ? 14 : a;
+						var batch0:Array<Int> = [];
+						for (i in 0...firstPairs) {
+							batch0.push(packCallArg(keys[i], pc, refund));
+							batch0.push(packCallArg(vals[i], pc, refund));
+						}
+						emitExtSiteCall(SITE_NEW_OBJ_DYN, pc, refund, firstPairs, "", null, 1, 2 << 16, batch0, JitValKind.JDyn, dstV);
+						var offObj = firstPairs;
+						while (offObj < a) {
+							var chunkP = (a - offObj) > 14 ? 14 : (a - offObj);
+							var batchN:Array<Int> = [];
+							for (i in 0...chunkP) {
+								batchN.push(packCallArg(keys[offObj + i], pc, refund));
+								batchN.push(packCallArg(vals[offObj + i], pc, refund));
+							}
+							emitExtSiteCall(SITE_NEW_OBJ_DYN, pc, refund, chunkP, "", null, 64, (1 << 16) | (dstV & 0xFFFF), batchN, JitValKind.JVoid, -1);
+							offObj += chunkP;
+						}
+						stack.push(WKDyn(dstV));
+					}
 
 				case Op.NEW_ARRAY:
-					if (a < 0 || a > 28) return null;
+					if (a < 0) return null;
 					var arrArgs:Array<WStackVal> = [];
 					arrArgs.resize(a);
 					var ai = a - 1;
@@ -1490,16 +1732,30 @@ class SwfWholeJit {
 						arrArgs[ai] = stack.pop();
 						ai--;
 					}
-					var flatA:Array<Int> = [for (x in arrArgs) packCallArg(x, pc, refund)];
-					var csA = rm.callArgs.length;
-					rm.callArgs.push(flatA);
-					var dstArrV = allocV();
-					emit(R.NEW_ARR, dstArrV, csA, (pc & 0xFFFF) | ((refund & 0xFFFF) << 16));
-					stack.push(WKDyn(dstArrV));
+					if (a <= 28) {
+						var flatA:Array<Int> = [for (x in arrArgs) packCallArg(x, pc, refund)];
+						var csA = rm.callArgs.length;
+						rm.callArgs.push(flatA);
+						var dstArrV = allocV();
+						emit(R.NEW_ARR, dstArrV, csA, (pc & 0xFFFF) | ((refund & 0xFFFF) << 16));
+						stack.push(WKDyn(dstArrV));
+					} else {
+						var dstArrV = allocV();
+						var batchA0:Array<Int> = [for (i in 0...28) packCallArg(arrArgs[i], pc, refund)];
+						emitExtSiteCall(SITE_NEW_ARR_DYN, pc, refund, 28, "", null, 1, 2 << 16, batchA0, JitValKind.JDyn, dstArrV);
+						var offArr = 28;
+						while (offArr < a) {
+							var chunkA = (a - offArr) > 28 ? 28 : (a - offArr);
+							var batchAN:Array<Int> = [for (i in 0...chunkA) packCallArg(arrArgs[offArr + i], pc, refund)];
+							emitExtSiteCall(SITE_NEW_ARR_DYN, pc, refund, chunkA, "", null, 64, (1 << 16) | (dstArrV & 0xFFFF), batchAN, JitValKind.JVoid, -1);
+							offArr += chunkA;
+						}
+						stack.push(WKDyn(dstArrV));
+					}
 
 				case Op.CALL_PROP, Op.CALL_SUPER, Op.CONSTRUCT_PROP:
 					var argc = b;
-					if (argc < 0 || argc > 28) return null;
+					if (argc < 0) return null;
 					var keepRes = op == Op.CONSTRUCT_PROP ? true : ((c & 1) != 0);
 					var isLexFlag = op == Op.CALL_PROP && ((c & 2) != 0);
 					var mName = body.nameLocals[a];
@@ -1586,32 +1842,264 @@ class SwfWholeJit {
 					}
 
 					// 3. General Polymorphic / Cross-Object / Super / Construct Call (`ROP_CALL_DYN`)
-					var isLexRecv = (op != Op.CALL_SUPER) && (isLexFlag || switch (recvVal) {
+					var isLexRecv = !wc.hasInnerScopes && (op != Op.CALL_SUPER) && (isLexFlag || switch (recvVal) {
 						case WKFindThis(fIdx, _), WKCastLex(_, fIdx): body.nameLocals[fIdx] == mName;
 						default: false;
 					});
-					var flatCallArgs:Array<Int> = [for (av in cArgsVals) packCallArg(av, pc, refund)];
-					var callArgIdx = rm.callArgs.length;
-					rm.callArgs.push(flatCallArgs);
-
-					var sKind = op == Op.CALL_SUPER ? SITE_CALL_SUPER : (op == Op.CONSTRUCT_PROP ? SITE_CONSTRUCT_PROP : SITE_CALL_PROP);
-					var sFlags = (keepRes ? 1 : 0) | (isLexRecv ? 4 : 0);
-					var metaSiteIdx = addWholeSite(sKind, pc, refund, a, mName, body.namePackages[a], sFlags);
-
+					if (wc.hasInnerScopes && isLexFlag && op == Op.CALL_PROP) {
+						// Materialize lexical receiver explicitly using active scopeVRegs
+						var scArgsC:Array<Int> = [];
+						appendActiveScopeArgs(scArgsC, scopeAt[pc]);
+						var dRecvLx = allocV();
+						emitExtSiteCall(SITE_LEX_GET, pc, refund, a, mName, body.namePackages[a], 16 | 32, 2 << 16, scArgsC, JitValKind.JDyn, dRecvLx);
+						recvVal = WKDyn(dRecvLx);
+					}
 					var packedRecv = isLexRecv ? 0 : packRecvForProp(recvVal, pc, refund, mName);
-					var recvReg = packedRecv & 0xFFFF;
-					var isVRecv = (packedRecv >> 16) & 3;
-
 					var dstReg = keepRes ? allocV() : -1;
 					var dstKind = keepRes ? JitValKind.JDyn : JitValKind.JVoid;
-					emit(
-						R.CALL_DYN,
-						dstReg,
-						(recvReg & 0xFFFF) | (isVRecv << 16) | (dstKind << 18),
-						(callArgIdx & 0xFFFF) | ((metaSiteIdx & 0xFFFF) << 16)
-					);
+					var sFlags = (keepRes ? 1 : 0) | (isLexRecv ? 4 : 0);
+					if (argc <= 28) {
+						var flatCallArgs:Array<Int> = [for (av in cArgsVals) packCallArg(av, pc, refund)];
+						var callArgIdx = rm.callArgs.length;
+						rm.callArgs.push(flatCallArgs);
+						var sKind = op == Op.CALL_SUPER ? SITE_CALL_SUPER : (op == Op.CONSTRUCT_PROP ? SITE_CONSTRUCT_PROP : SITE_CALL_PROP);
+						var metaSiteIdx = addWholeSite(sKind, pc, refund, a, mName, body.namePackages[a], sFlags);
+						var recvReg = packedRecv & 0xFFFF;
+						var isVRecv = (packedRecv >> 16) & 3;
+						emit(
+							R.CALL_DYN,
+							dstReg,
+							(recvReg & 0xFFFF) | (isVRecv << 16) | (dstKind << 18),
+							(callArgIdx & 0xFFFF) | ((metaSiteIdx & 0xFFFF) << 16)
+						);
+					} else {
+						var subKind = op == Op.CALL_SUPER ? 1 : (op == Op.CONSTRUCT_PROP ? 2 : 0);
+						var varArrV = emitChunkedArgArray(cArgsVals, pc, refund);
+						emitExtSiteCall(SITE_CALL_VARARGS, pc, refund, a, mName, body.namePackages[a], sFlags | (subKind << 8), isLexRecv ? (2 << 16) : packedRecv, [(JitValKind.JDyn << 16) | (varArrV & 0xFFFF)], dstKind, dstReg);
+					}
 					if (keepRes)
 						stack.push(WKDyn(dstReg));
+
+				case Op.GET_SLOT:
+					var recvSl = stack.pop();
+					if (recvSl.match(WKThis) && thisSlotsById != null && thisSlotsById.exists(a)) {
+						wc.directFieldReads++;
+						var stG = thisSlotsById.get(a);
+						if (stG.typeCode == V.TYPE_INT) {
+							var irG = allocI(); emit(R.GET_SLOT_I, irG, a, 0); stack.push(WKInt(irG));
+						} else if (stG.typeCode == V.TYPE_NUMBER || stG.typeCode == V.TYPE_UINT) {
+							var frG = allocF(); emit(R.GET_SLOT_F, frG, a, 0); stack.push(WKFloat(frG));
+						} else if (stG.typeCode == V.TYPE_BOOL) {
+							var brG = allocI(); emit(R.GET_SLOT_I, brG, a, 0); stack.push(WKBool(brG));
+						} else {
+							var vrG = allocV(); emit(R.GET_SLOT_V, vrG, a, (pc & 0xFFFF) | ((refund & 0xFFFF) << 16)); stack.push(WKDyn(vrG));
+						}
+					} else {
+						var pRecvSl = packRecvForProp(recvSl, pc, refund);
+						var dSl = allocV();
+						emitExtSiteCall(SITE_GET_SLOT, pc, refund, a, "", null, 1, pRecvSl, [], JitValKind.JDyn, dSl);
+						stack.push(WKDyn(dSl));
+					}
+
+				case Op.SET_SLOT:
+					var valSl = stack.pop();
+					var recvSlW = stack.pop();
+					if (recvSlW.match(WKThis) && thisSlotsById != null && thisSlotsById.exists(a) && !thisSlotsById.get(a).isConst) {
+						wc.directFieldReads++;
+						var stW = thisSlotsById.get(a);
+						rm.recordWrittenSlot(a);
+						var vVW = toVReg(valSl, pc, refund);
+						var ssSite2 = addWholeSite(SITE_DYN_OP, pc, refund, a, stW.name, null, 0);
+						if (ssSite2 >= 0x07FFFFFF) return null;
+						emit(R.SET_SLOT_V, a, vVW, (ssSite2 & 0x07FFFFFF) | ((stW.typeCode & 0xF) << 28));
+					} else {
+						rm.writesAnySlot = true;
+						var pRecvW = packRecvForProp(recvSlW, pc, refund);
+						emitExtSiteCall(SITE_SET_SLOT, pc, refund, a, "", null, 0, pRecvW, [packCallArg(valSl, pc, refund)], JitValKind.JVoid, -1);
+					}
+
+				case Op.GET_GLOBAL_SLOT:
+					var pGlobR = packRecvForProp(WKGlobal, pc, refund);
+					var dGs = allocV();
+					emitExtSiteCall(SITE_GET_SLOT, pc, refund, a, "", null, 1, pGlobR, [], JitValKind.JDyn, dGs);
+					stack.push(WKDyn(dGs));
+
+				case Op.SET_GLOBAL_SLOT:
+					var gVal = stack.pop();
+					var pGlobW = packRecvForProp(WKGlobal, pc, refund);
+					emitExtSiteCall(SITE_SET_SLOT, pc, refund, a, "", null, 0, pGlobW, [packCallArg(gVal, pc, refund)], JitValKind.JVoid, -1);
+
+				case Op.HAS_NEXT2:
+					var objVR = localPhysReg[a];
+					var idxVR = localPhysReg[b];
+					var dHn2 = allocI();
+					emitExtSiteCall(SITE_HAS_NEXT2, pc, refund, (objVR & 0xFFFF) | ((idxVR & 0xFFFF) << 16), "", null, 1, 2 << 16, [], JitValKind.JBool, dHn2);
+					stack.push(WKBool(dHn2));
+
+				case Op.HAS_NEXT:
+					var curIdxS = stack.pop();
+					var tgtObjS = stack.pop();
+					var dHn = allocI();
+					emitExtSiteCall(SITE_HAS_NEXT, pc, refund, -1, "", null, 1, packRecvForProp(tgtObjS, pc, refund), [packCallArg(curIdxS, pc, refund)], JitValKind.JInt, dHn);
+					stack.push(WKInt(dHn));
+
+				case Op.NEXT_NAME, Op.NEXT_VALUE:
+					var nIdxS = stack.pop();
+					var nObjS = stack.pop();
+					var dNv = allocV();
+					var skNv = op == Op.NEXT_NAME ? SITE_NEXT_NAME : SITE_NEXT_VALUE;
+					emitExtSiteCall(skNv, pc, refund, -1, "", null, 1, packRecvForProp(nObjS, pc, refund), [packCallArg(nIdxS, pc, refund)], JitValKind.JDyn, dNv);
+					stack.push(WKDyn(dNv));
+
+				case Op.OP_IS, Op.OP_AS, Op.INSTANCE_OF:
+					var rhsT = stack.pop();
+					var lhsT = stack.pop();
+					var skT = op == Op.OP_IS ? SITE_OP_IS : (op == Op.OP_AS ? SITE_OP_AS : SITE_INSTANCE_OF);
+					if (op == Op.OP_AS) {
+						var dAs = allocV();
+						emitExtSiteCall(skT, pc, refund, -1, "", null, 1, packRecvForProp(lhsT, pc, refund), [packCallArg(rhsT, pc, refund)], JitValKind.JDyn, dAs);
+						stack.push(WKDyn(dAs));
+					} else {
+						var dIs = allocI();
+						emitExtSiteCall(skT, pc, refund, -1, "", null, 1, packRecvForProp(lhsT, pc, refund), [packCallArg(rhsT, pc, refund)], JitValKind.JBool, dIs);
+						stack.push(WKBool(dIs));
+					}
+
+				case Op.OP_IN:
+					var inObjS = stack.pop();
+					var inKeyS = stack.pop();
+					var dIn = allocI();
+					emitExtSiteCall(SITE_OP_IN, pc, refund, -1, "", null, 1, packRecvForProp(inObjS, pc, refund), [packCallArg(inKeyS, pc, refund)], JitValKind.JBool, dIn);
+					stack.push(WKBool(dIn));
+
+				case Op.DELETE_PROP:
+					wc.hasLateWrite = true;
+					var nkDel = body.namePool[a];
+					var dDel = allocI();
+					if (nkDel.match(RLate(_))) {
+						var delKey = stack.pop();
+						var delObj = stack.pop();
+						emitExtSiteCall(SITE_DELETE_PROP, pc, refund, a, "", body.namePackages[a], 1 | 64, packRecvForProp(delObj, pc, refund), [packCallArg(delKey, pc, refund)], JitValKind.JBool, dDel);
+					} else {
+						var delObj2 = stack.pop();
+						emitExtSiteCall(SITE_DELETE_PROP, pc, refund, a, body.nameLocals[a], body.namePackages[a], 1, packRecvForProp(delObj2, pc, refund), [], JitValKind.JBool, dDel);
+					}
+					stack.push(WKBool(dDel));
+
+				case Op.CALL_STACK:
+					if (a < 0) return null;
+					var csArgs:Array<WStackVal> = [];
+					csArgs.resize(a + 1);
+					var csi = a;
+					while (csi >= 1) { csArgs[csi] = stack.pop(); csi--; }
+					csArgs[0] = stack.pop(); // receiver
+					var fnVal = stack.pop();
+					var pFn = packRecvForProp(fnVal, pc, refund);
+					var dCs = allocV();
+					if (a <= 27) {
+						emitExtSiteCall(SITE_CALL_STACK, pc, refund, a, "", null, 1, pFn, [for (av in csArgs) packCallArg(av, pc, refund)], JitValKind.JDyn, dCs);
+					} else {
+						var csArrV = emitChunkedArgArray(csArgs, pc, refund);
+						emitExtSiteCall(SITE_CALL_VARARGS, pc, refund, a, "", null, 1 | (5 << 8), pFn, [(JitValKind.JDyn << 16) | (csArrV & 0xFFFF)], JitValKind.JDyn, dCs);
+					}
+					stack.push(WKDyn(dCs));
+
+				case Op.CONSTRUCT:
+					if (a < 0) return null;
+					var cnArgs:Array<WStackVal> = [];
+					cnArgs.resize(a);
+					var cni = a - 1;
+					while (cni >= 0) { cnArgs[cni] = stack.pop(); cni--; }
+					var ctorVal = stack.pop();
+					var pCtor = packRecvForProp(ctorVal, pc, refund);
+					var dCn = allocV();
+					if (a <= 28) {
+						emitExtSiteCall(SITE_CONSTRUCT, pc, refund, a, "", null, 1, pCtor, [for (av in cnArgs) packCallArg(av, pc, refund)], JitValKind.JDyn, dCn);
+					} else {
+						var cnArrV = emitChunkedArgArray(cnArgs, pc, refund);
+						emitExtSiteCall(SITE_CALL_VARARGS, pc, refund, a, "", null, 1 | (3 << 8), pCtor, [(JitValKind.JDyn << 16) | (cnArrV & 0xFFFF)], JitValKind.JDyn, dCn);
+					}
+					stack.push(WKDyn(dCn));
+
+				case Op.CONSTRUCT_SUPER:
+					if (a < 0) return null;
+					rm.writesAnySlot = true;
+					var supArgs:Array<WStackVal> = [];
+					supArgs.resize(a);
+					var spi = a - 1;
+					while (spi >= 0) { supArgs[spi] = stack.pop(); spi--; }
+					var supRecv = stack.pop();
+					if (cls != null && cls.superClass == null && cls.nativeSuper == null && supRecv.match(WKThis) && a == 0) {
+						// Pure AS3 Object/DisplayObject base with zero super side-effects -> zero-cost NOP!
+					} else {
+						var pSup = packRecvForProp(supRecv, pc, refund);
+						if (a <= 28) {
+							emitExtSiteCall(SITE_CONSTRUCT_SUPER, pc, refund, a, "", null, 0, pSup, [for (av in supArgs) packCallArg(av, pc, refund)], JitValKind.JVoid, -1);
+						} else {
+							var supArrV = emitChunkedArgArray(supArgs, pc, refund);
+							emitExtSiteCall(SITE_CALL_VARARGS, pc, refund, a, "", null, (4 << 8), pSup, [(JitValKind.JDyn << 16) | (supArrV & 0xFFFF)], JitValKind.JVoid, -1);
+						}
+					}
+
+				case Op.GET_SUPER:
+					var gsRecv = stack.pop();
+					var dGsup = allocV();
+					emitExtSiteCall(SITE_GET_SUPER, pc, refund, a, body.nameLocals[a], body.namePackages[a], 1, packRecvForProp(gsRecv, pc, refund), [], JitValKind.JDyn, dGsup);
+					stack.push(WKDyn(dGsup));
+
+				case Op.SET_SUPER:
+					rm.writesAnySlot = true;
+					var ssVal = stack.pop();
+					var ssRecv = stack.pop();
+					emitExtSiteCall(SITE_SET_SUPER, pc, refund, a, body.nameLocals[a], body.namePackages[a], 0, packRecvForProp(ssRecv, pc, refund), [packCallArg(ssVal, pc, refund)], JitValKind.JVoid, -1);
+
+				case Op.APPLY_TYPE:
+					if (a < 0 || a > 16) return null;
+					var atArgs:Array<WStackVal> = [];
+					atArgs.resize(a);
+					var ati = a - 1;
+					while (ati >= 0) { atArgs[ati] = stack.pop(); ati--; }
+					var atBase = stack.pop();
+					var dAt = allocV();
+					emitExtSiteCall(SITE_APPLY_TYPE, pc, refund, a, "", null, 1, packRecvForProp(atBase, pc, refund), [for (av in atArgs) packCallArg(av, pc, refund)], JitValKind.JDyn, dAt);
+					stack.push(WKDyn(dAt));
+
+				case Op.NEW_ACTIVATION:
+					var dAct = allocV();
+					emitExtSiteCall(SITE_NEW_ACTIVATION, pc, refund, -1, "", null, 1, 2 << 16, [], JitValKind.JDyn, dAct);
+					stack.push(WKDyn(dAct));
+
+				case Op.NEW_FUNCTION:
+					var scCap:Array<Int> = [];
+					appendActiveScopeArgs(scCap, scopeAt[pc]);
+					var dFn = allocV();
+					emitExtSiteCall(SITE_NEW_FUNCTION, pc, refund, b, "", null, 1, 2 << 16, scCap, JitValKind.JDyn, dFn);
+					stack.push(WKDyn(dFn));
+
+				case Op.MOPS_LI8, Op.MOPS_LI16, Op.MOPS_LI32, Op.MOPS_LF32, Op.MOPS_LF64:
+					var addrL = stack.pop();
+					var isFltM = op == Op.MOPS_LF32 || op == Op.MOPS_LF64;
+					if (isFltM) {
+						var dMf = allocF();
+						emitExtSiteCall(SITE_MOPS, pc, refund, op, "", null, 1, 2 << 16, [packCallArg(addrL, pc, refund)], JitValKind.JFloat, dMf);
+						stack.push(WKFloat(dMf));
+					} else {
+						var dMi = allocI();
+						emitExtSiteCall(SITE_MOPS, pc, refund, op, "", null, 1, 2 << 16, [packCallArg(addrL, pc, refund)], JitValKind.JInt, dMi);
+						stack.push(WKInt(dMi));
+					}
+
+				case Op.MOPS_SI8, Op.MOPS_SI16, Op.MOPS_SI32, Op.MOPS_SF32, Op.MOPS_SF64:
+					var addrS = stack.pop();
+					var valM = stack.pop();
+					emitExtSiteCall(SITE_MOPS, pc, refund, op, "", null, 0, 2 << 16, [packCallArg(valM, pc, refund), packCallArg(addrS, pc, refund)], JitValKind.JVoid, -1);
+
+				case Op.THROW:
+					var thrVal = stack.pop();
+					emitExtSiteCall(SITE_THROW, pc, refund, -1, "", null, 0, packRecvForProp(thrVal, pc, refund), [], JitValKind.JVoid, -1);
+					emit(R.RET_VOID, 0, 0, 0);
+					canFallThrough = false;
+					stack.resize(0);
 
 				case Op.SWITCH:
 					var sI = toIReg(stack.pop(), pc, refund);
@@ -1675,9 +2163,10 @@ class SwfWholeJit {
 								default:
 									var lv = toVReg(lhs, pc, refund);
 									var rv = toVReg(rhs, pc, refund);
-									if (rv >= 1024 || pc >= 1024 || refund >= 1024) return null;
+									var jEqSite = addWholeSite(SITE_DYN_OP, pc, refund, -1, "", null, 0);
+									if (rv >= 1024 || jEqSite >= 65536) return null;
 									var eqB = allocI();
-									emit(R.DYN_EQ, eqB, lv, (rv & 0x3FF) | ((isStrict ? 1 : 0) << 10) | ((isNe ? 1 : 0) << 11) | ((pc & 0x3FF) << 12) | ((refund & 0x3FF) << 22));
+									emit(R.DYN_EQ, eqB, lv, (rv & 0x3FF) | ((isStrict ? 1 : 0) << 10) | ((isNe ? 1 : 0) << 11) | ((jEqSite & 0xFFFF) << 12));
 									var jIdx = rm.code.length >> 2;
 									emit(R.JNZ_I, eqB, 0, 0);
 									branchFixups.push({irIdx: jIdx, fieldIdx: 2, maskUpper: 0, abcTarget: a});
@@ -1707,9 +2196,10 @@ class SwfWholeJit {
 								default:
 									var lv = toVReg(lhs, pc, refund);
 									var rv = toVReg(rhs, pc, refund);
-									if (rv >= 1024 || pc >= 512 || refund >= 512) return null;
+									var jCmpSite = addWholeSite(SITE_DYN_OP, pc, refund, -1, "", null, 0);
+									if (rv >= 1024 || jCmpSite >= 65536) return null;
 									var cmpB = allocI();
-									emit(R.DYN_CMP, cmpB, lv, (rv & 0x3FF) | (cc << 10) | ((pc & 0x1FF) << 14) | ((refund & 0x1FF) << 23));
+									emit(R.DYN_CMP, cmpB, lv, (rv & 0x3FF) | (cc << 10) | ((jCmpSite & 0xFFFF) << 14));
 									var jIdx = rm.code.length >> 2;
 									emit(R.JNZ_I, cmpB, 0, 0);
 									branchFixups.push({irIdx: jIdx, fieldIdx: 2, maskUpper: 0, abcTarget: a});
@@ -1784,6 +2274,9 @@ class SwfWholeJit {
 			rm.code[fx.irIdx * 4 + fx.fieldIdx] = fx.maskUpper | irTgt;
 		}
 
+		if (numIntRegs >= 8192 || numFloatRegs >= 8192 || numPtrRegs >= 8192 || numValRegs >= 8192
+			|| rm.callArgs.length >= 65535 || wc.sites.length >= 65535)
+			return null;
 		rm.numIntRegs = numIntRegs;
 		rm.numFloatRegs = numFloatRegs;
 		rm.numPtrRegs = numPtrRegs;
@@ -1844,7 +2337,7 @@ class SwfWholeJit {
 		var rm = wc.rm;
 		var code = rm.code;
 		var opCount = code.length >> 2;
-		if (opCount <= 0 || opCount > 2048)
+		if (opCount <= 0 || opCount > 16384)
 			return;
 
 		// 1. Static Nullable<String> pointer register inference
@@ -1908,7 +2401,9 @@ class SwfWholeJit {
 
 		var numSites = siteIrPc.length;
 		var nV = wc.numValRegs;
-		if (numSites > 0 && nV > 0 && nV <= 256) {
+		var hasHasNext2 = false;
+		for (s in wc.sites) if (s.siteKind == SITE_HAS_NEXT2) { hasHasNext2 = true; break; }
+		if (numSites > 0 && nV > 0 && nV <= 256 && opCount <= 2048 && rm.body.handlers.length == 0 && !hasHasNext2) {
 			var BIT_OTHER:Int = 1 << 30;
 			var ALL_SITES:Int = (1 << numSites) - 1;
 			var inMask:Array<Int> = [for (_ in 0...(opCount + 1) * nV) 0];
@@ -2681,29 +3176,78 @@ class SwfWholeJit {
 		var wc = plan.wholeCompiled;
 		if (wc == null || wc.bundlePtr == null)
 			return false;
-		if (vm.remaining < wc.minWholeGas || nargs < wc.minArgs || nargs > wc.rm.paramKinds.length)
+		if (receiver.isStaticContainer != wc.isStaticMethod)
 			return false;
-		if (receiver.isStaticContainer || receiver.disposed || receiver.hasMapProps || receiver.hasInstanceAccessors || receiver.nameSlots != null)
+		var body = wc.rm.body;
+		var formalCnt = body.paramCount;
+		var rawMinArgs = body.optStartParam >= 0 && body.optStartParam <= formalCnt ? body.optStartParam : formalCnt;
+		if (vm.remaining < wc.minWholeGas || nargs < rawMinArgs || (!wc.isVariadic && nargs > formalCnt))
+			return false;
+		if (receiver.disposed || receiver.hasMapProps || receiver.hasInstanceAccessors || receiver.nameSlots != null)
 			return false;
 
 		// Verify lexical cast/Math non-shadowing guard (fast 1-int check in steady state!)
 		if (plan.casts.length != 0 && !canWholeCast(vm, receiver, plan))
 			return false;
 
-		if (receiver.classInfo != null && receiver.slotTags.length <= receiver.classInfo.maxSlotId)
-			receiver.initSlotDefaults();
+		if (receiver.classInfo != null) {
+			var reqSlot = receiver.isStaticContainer ? receiver.classInfo.maxStaticSlotId : receiver.classInfo.maxSlotId;
+			if (receiver.slotTags.length <= reqSlot)
+				receiver.initSlotDefaults();
+		}
 		if (vm.arenaCap < argBase + nargs + 8)
 			vm.ensureArenaCapacity(argBase + nargs + 8);
+
 		var hdrPtr = receiver.jitHdr != null ? receiver.jitHdr : receiver.ensureJitHeader();
 		var wDepth = vm.wholeActiveDepth;
-		if (wDepth >= 6)
+		if (wDepth >= SwfAvm2Runtime.MAX_WHOLE_DEPTH)
 			return false;
+
+		var callArgBase = argBase;
+		var callNargs = nargs;
+		if (wc.isVariadic) {
+			var scratchBase = vm.current == null ? (argBase + nargs) : (vm.current.sp > (argBase + nargs) ? vm.current.sp : (argBase + nargs));
+			vm.ensureArenaCapacity(scratchBase + formalCnt + 4);
+			for (pi in 0...formalCnt) {
+				var dstP = scratchBase + pi;
+				if (pi < nargs) {
+					vm.vTags[dstP] = vm.vTags[argBase + pi];
+					vm.vNums[dstP] = vm.vNums[argBase + pi];
+					vm.vObjs[dstP] = vm.vObjs[argBase + pi];
+				} else if (body.optStartParam >= 0 && pi >= body.optStartParam) {
+					var oi = pi - body.optStartParam;
+					vm.vTags[dstP] = body.optTags[oi];
+					vm.vNums[dstP] = body.optNums[oi];
+					vm.vObjs[dstP] = body.optObjs[oi];
+				} else {
+					vm.vTags[dstP] = V.TAG_UNDEFINED;
+					vm.vNums[dstP] = 0.0;
+					vm.vObjs[dstP] = null;
+				}
+			}
+			var varArr:Array<Dynamic> = [];
+			if (body.needsRest) {
+				if (nargs > formalCnt) {
+					varArr.resize(nargs - formalCnt);
+					for (ri in formalCnt...nargs) varArr[ri - formalCnt] = vm.boxAt(argBase + ri);
+				}
+			} else {
+				varArr.resize(nargs);
+				for (ai in 0...nargs) varArr[ai] = vm.boxAt(argBase + ai);
+			}
+			var vSlot = scratchBase + formalCnt;
+			vm.vTags[vSlot] = V.TAG_OBJ;
+			vm.vNums[vSlot] = 0.0;
+			vm.vObjs[vSlot] = varArr;
+			callArgBase = scratchBase;
+			callNargs = formalCnt + 1;
+		}
 
 		vm.ensureWholeBuffers();
 		var state = vm.wholeVmStates[wDepth];
 		var shadowMeta = vm.wholeShadowMetas[wDepth];
 		var gcObjs = vm.wholeGcObjs;
-		var sIoOff = 24576 + (wDepth * 128);
+		var sIoOff = SwfAvm2Runtime.WHOLE_SIO_BASE + (wDepth * SwfAvm2Runtime.WHOLE_SIO_STRIDE);
 
 		var hasHost = vm.host != null;
 		var hMode = 0;
@@ -2712,17 +3256,23 @@ class SwfWholeJit {
 			gcObjs[sIoOff + 63] = vm.host.library;
 		}
 
+		var nSaveHandlerLocals = body.handlers.length > 0 ? wc.numLocalValRegs : 0;
 		var startGas = vm.remaining;
 		state.setI32(0, startGas);
 		state.setI32(4, depthIdx);
 		state.setI32(28, hMode);
 		state.setI32(32, vm.dirtyCounter);
 		state.setI32(100, vm.globalGen);
+		state.setI32(112, nSaveHandlerLocals);
+		gcObjs[sIoOff + 35] = vm.global;
+
+		var entryArgEnd = callArgBase + callNargs;
+		if (argBase + nargs > entryArgEnd) entryArgEnd = argBase + nargs;
 
 		var prevGroup = vm.wholeActiveGroups[wDepth];
 		vm.wholeActiveGroups[wDepth] = plan.wholeGroupMethods;
 		vm.wholeEntryFrames[wDepth] = vm.current;
-		vm.wholeEntryArgEnds[wDepth] = argBase + nargs;
+		vm.wholeEntryArgEnds[wDepth] = entryArgEnd;
 		vm.wholeLastSyncedGas[wDepth] = startGas;
 		vm.wholeActiveDepth = wDepth + 1;
 
@@ -2737,8 +3287,8 @@ class SwfWholeJit {
 			vm.vTagsBytes,
 			vm.vNumsBytes,
 			vm.vObjsNative,
-			argBase,
-			nargs,
+			callArgBase,
+			callNargs,
 			dstIdx,
 			vm.wholeBoundSlowFn
 		);
@@ -2746,24 +3296,27 @@ class SwfWholeJit {
 		vm.wholeActiveDepth = wDepth;
 		vm.wholeActiveGroups[wDepth] = prevGroup;
 		vm.wholeEntryFrames[wDepth] = null;
+		gcObjs[sIoOff + 35] = null;
 		if (hasHost)
 			gcObjs[sIoOff + 63] = null;
 
 		if (rc < 0) {
-			if (tryWarmCustomParamGuards(vm, wc, argBase, nargs)) {
+			if (tryWarmCustomParamGuards(vm, wc, callArgBase, callNargs)) {
 				vm.wholeActiveGroups[wDepth] = plan.wholeGroupMethods;
 				vm.wholeEntryFrames[wDepth] = vm.current;
-				vm.wholeEntryArgEnds[wDepth] = argBase + nargs;
+				vm.wholeEntryArgEnds[wDepth] = entryArgEnd;
 				vm.wholeLastSyncedGas[wDepth] = startGas;
 				vm.wholeActiveDepth = wDepth + 1;
+				gcObjs[sIoOff + 35] = vm.global;
 				gObjsSetHostLib(gcObjs, sIoOff, vm);
 				rc = SwfSljitNative.rawInvokeWhole(
 					wc.bundlePtr, wc.methodSlot, receiver, hdrPtr, state, shadowMeta, gcObjs,
-					vm.vTagsBytes, vm.vNumsBytes, vm.vObjsNative, argBase, nargs, dstIdx, vm.getWholeSlowCallback()
+					vm.vTagsBytes, vm.vNumsBytes, vm.vObjsNative, callArgBase, callNargs, dstIdx, vm.getWholeSlowCallback()
 				);
 				vm.wholeActiveDepth = wDepth;
 				vm.wholeActiveGroups[wDepth] = prevGroup;
 				vm.wholeEntryFrames[wDepth] = null;
+				gcObjs[sIoOff + 35] = null;
 				gcObjs[sIoOff + 63] = null;
 			}
 			if (rc < 0)
@@ -2789,12 +3342,19 @@ class SwfWholeJit {
 
 		if ((rc & 0x100) != 0) {
 			var trapCode = rc & 0xFF;
+			gcObjs[sIoOff] = null;
+			if (nSaveHandlerLocals > 0 && trapCode != 1 && trapCode != 2) {
+				if (tryResumeWholeCatchHandler(vm, wc, receiver, wDepth, state, shadowMeta, gcObjs, sIoOff, trapCode, depthIdx, entryArgEnd, dstIdx, nSaveHandlerLocals)) {
+					wc.normalExits++;
+					return true;
+				}
+				for (li in 0...nSaveHandlerLocals) gcObjs[sIoOff + 3 + li] = null;
+			}
 			if (trapCode == 6 && vm.host != null && wc.normalExits == 0 && ++wc.uncaughtTraps >= 4) {
 				plan.wholeCompiled = null;
 				wc.rm.body.lazyWholePlan = null;
 				wc.rm.body.mixedHeat = -0x3FFFFFFF;
 			}
-			gcObjs[sIoOff] = null;
 			raiseWholeTrapWithTrace(vm, wDepth, state, shadowMeta, gcObjs, sIoOff, trapCode, depthIdx);
 			return true;
 		}
@@ -2863,7 +3423,9 @@ class SwfWholeJit {
 	}
 
 	static function canWholeCast(vm:SwfAvm2Runtime, recv:SwfAvm2Object, plan:MixedPlan):Bool {
-		if (vm.uiContext != null || vm.global.hasInstanceAccessors)
+		if (vm.global.hasInstanceAccessors)
+			return false;
+		if (vm.uiContext != null && vm.uiContext.unitDomains.exists(plan.method.body.unitIndex))
 			return false;
 		var gk = recv.icGuardKey > 0 ? recv.icGuardKey : recv.clipGuardKey;
 		if (gk > 0 && plan.wholeCastVerifiedVmId == vm.runtimeUid && plan.wholeCastVerifiedGen == vm.globalGen
@@ -2899,6 +3461,124 @@ class SwfWholeJit {
 			plan.wholeCastVerifiedGuardKey = gk;
 			plan.wholeCastVerifiedClip = recv.clip;
 			plan.wholeCastVerifiedClipFrame = recv.clip != null ? recv.clip.currentFrame : -1;
+		}
+		return true;
+	}
+
+	@:access(swf.avm2.SwfAvm2Runtime)
+	static function tryResumeWholeCatchHandler(
+		vm:SwfAvm2Runtime,
+		wc:WholeMethodCompiled,
+		receiver:SwfAvm2Object,
+		wDepth:Int,
+		state:HlBytes,
+		shadowMeta:HlBytes,
+		gcObjs:NativeArray<Dynamic>,
+		sIoOff:Int,
+		trapCode:Int,
+		entryDepthIdx:Int,
+		entryArgEnd:Int,
+		dstIdx:Int,
+		nSavedLocals:Int
+	):Bool {
+		var body = wc.rm.body;
+		var fc = state.getI32(76);
+		if (fc <= 0) fc = 1;
+		var rootPc = (fc == 1 && trapCode != 6) ? state.getI32(12) : shadowMeta.getI32(8);
+
+		var rawErr:Dynamic = null;
+		if (trapCode == 6) {
+			rawErr = vm.wholePendingErrors[wDepth];
+		} else if (trapCode == 4) {
+			rawErr = new swf.avm2.SwfAvm2Runtime.Avm2ThrownBox(vm.makeError("TypeError", "Cannot access a property or method of a null object reference.", 1009));
+		} else if (trapCode == 5) {
+			rawErr = new swf.avm2.SwfAvm2Runtime.Avm2ThrownBox(vm.makeError("RangeError", "The Vector index is out of range.", 1125));
+		} else {
+			return false;
+		}
+		if (Std.isOfType(rawErr, swf.avm2.SwfAvm2Runtime.Avm2VmTrap))
+			return false;
+
+		var thrownVal = vm.wrapExceptionValue(rawErr);
+		var matchedHandler:Null<swf.avm2.SwfAbcModule.Avm2TryHandler> = null;
+		for (h in body.handlers) {
+			if (rootPc >= h.startPc && rootPc < h.endPc
+				&& (h.catchTypeName == "*" || h.catchTypeName == "Object" || vm.matchesTypeName(thrownVal, h.catchTypeName))) {
+				matchedHandler = h;
+				break;
+			}
+		}
+		if (matchedHandler == null)
+			return false;
+
+		if (trapCode == 6)
+			vm.wholePendingErrors[wDepth] = null;
+
+		// Clear shadow frame receiver slots
+		for (fi in 0...fc)
+			gcObjs[sIoOff + 128 + fi] = null;
+
+		// Materialize full ArenaFrame at entryDepthIdx and restore live local registers 1..numRegs-1
+		var prevFrame = vm.current;
+		var regBase = prevFrame == null ? entryArgEnd : (prevFrame.sp > entryArgEnd ? prevFrame.sp : entryArgEnd);
+		var regCount = body.numRegs > 1 ? body.numRegs : 1;
+		var stackBase = regBase + regCount;
+		vm.ensureArenaCapacity(stackBase + body.maxStack + 64);
+
+		vm.vTags[regBase] = V.TAG_OBJ;
+		vm.vNums[regBase] = 0.0;
+		vm.vObjs[regBase] = receiver;
+
+		var copyCnt = regCount - 1;
+		if (copyCnt > nSavedLocals) copyCnt = nSavedLocals;
+		for (li in 0...copyCnt) {
+			var lt = state.getI32(128 + (li << 2));
+			var ln = state.getF64(256 + (li << 3));
+			var lo:Dynamic = gcObjs[sIoOff + 3 + li];
+			gcObjs[sIoOff + 3 + li] = null;
+			var dstR = regBase + 1 + li;
+			vm.vTags[dstR] = lt == V.TAG_UNSET ? V.TAG_UNDEFINED : lt;
+			vm.vNums[dstR] = ln;
+			vm.vObjs[dstR] = lt == V.TAG_OBJ ? lo : null;
+		}
+		for (li in copyCnt...nSavedLocals)
+			gcObjs[sIoOff + 3 + li] = null;
+		for (r in (1 + copyCnt)...regCount) {
+			vm.vTags[regBase + r] = V.TAG_UNDEFINED;
+			vm.vNums[regBase + r] = 0.0;
+			vm.vObjs[regBase + r] = null;
+		}
+
+		var savedScopeTop = vm.scopeTop;
+		var frame = vm.framePool[entryDepthIdx];
+		frame.reset(receiver, prevFrame, body.unitIndex, body.methodIndex, regBase, regCount, stackBase, savedScopeTop, null, wc.cls != null ? wc.cls : receiver.classInfo);
+		vm.current = frame;
+		vm.writeBoxedAt(stackBase, thrownVal);
+		frame.sp = stackBase + 1;
+
+		try {
+			vm.executeTapeWithTrap(frame, body, matchedHandler.targetPc);
+		} catch (e:Dynamic) {
+			while (vm.scopeTop > savedScopeTop) {
+				vm.scopeTop--;
+				vm.sVals[vm.scopeTop] = null;
+				vm.sWith[vm.scopeTop] = 0;
+			}
+			vm.current = prevFrame;
+			throw e;
+		}
+
+		while (vm.scopeTop > savedScopeTop) {
+			vm.scopeTop--;
+			vm.sVals[vm.scopeTop] = null;
+			vm.sWith[vm.scopeTop] = 0;
+		}
+		vm.current = prevFrame;
+
+		if (dstIdx >= 0) {
+			vm.vTags[dstIdx] = vm.retTag;
+			vm.vNums[dstIdx] = vm.retNum;
+			vm.vObjs[dstIdx] = vm.retTag == V.TAG_OBJ ? vm.retObj : null;
 		}
 		return true;
 	}
@@ -2944,7 +3624,7 @@ class SwfWholeJit {
 				var loc = formatShadowLocation(vm, uIdx, mIdx, pc);
 				box.tracePrefix = '$loc ' + box.tracePrefix;
 			}
-			gcObjs[sIoOff + 36 + i] = null;
+			gcObjs[sIoOff + 128 + i] = null;
 			i--;
 		}
 
@@ -2985,7 +3665,7 @@ class SwfWholeJit {
 		var state = vm.wholeVmStates[wDepth];
 		var shadowMeta = vm.wholeShadowMetas[wDepth];
 		var gcObjs = vm.wholeGcObjs;
-		var sIoOff = 24576 + (wDepth * 128);
+		var sIoOff = SwfAvm2Runtime.WHOLE_SIO_BASE + (wDepth * SwfAvm2Runtime.WHOLE_SIO_STRIDE);
 		var bUid = methodId >>> 12;
 		var mSlot = methodId & 0xFFF;
 		var group = (bUid > 0 && bUid < bundleGroups.length) ? bundleGroups[bUid] : vm.wholeActiveGroups[wDepth];
@@ -3031,11 +3711,12 @@ class SwfWholeJit {
 		var savedScopeTop = vm.scopeTop;
 		for (i in 0...fc) {
 			var f = vm.framePool[baseDepth + i];
-			var fRecv:SwfAvm2Object = cast gcObjs[sIoOff + 36 + i];
+			var fRecv:SwfAvm2Object = cast gcObjs[sIoOff + 128 + i];
 			var fUnit = shadowMeta.getI32(i * 12);
 			var fMeth = shadowMeta.getI32(i * 12 + 4);
 			var fPc = shadowMeta.getI32(i * 12 + 8);
-			f.reset(fRecv, prevF, fUnit, fMeth, baseSp, 1, baseSp + 1, vm.scopeTop, null, fRecv != null ? fRecv.classInfo : null);
+			var bSup = (i == fc - 1 && wc.cls != null) ? wc.cls : (fRecv != null ? fRecv.classInfo : null);
+			f.reset(fRecv, prevF, fUnit, fMeth, baseSp, 1, baseSp + 1, vm.scopeTop, null, bSup);
 			f.curPc = fPc;
 			f.sp = baseSp + 1;
 			prevF = f;
@@ -3181,7 +3862,212 @@ class SwfWholeJit {
 					var wantRet = (site.flags & 1) != 0;
 					var isLex = (site.flags & 4) != 0;
 
-					if (extra == SITE_CALL_SUPER) {
+					if (extra == SITE_CALL_VARARGS) {
+						var packedArr:Array<Dynamic> = cast vm.vObjs[baseSp + 1];
+						argc = packedArr != null ? packedArr.length : 0;
+						vm.ensureArenaCapacity(baseSp + argc + 8);
+						for (vi in 0...argc)
+							unboxDynamic(packedArr[vi], vm, baseSp + 1 + vi);
+						prevF.sp = baseSp + 1 + argc;
+						var subK = (site.flags >> 8) & 7;
+						extra = switch (subK) {
+							case 1: SITE_CALL_SUPER;
+							case 2: SITE_CONSTRUCT_PROP;
+							case 3: SITE_CONSTRUCT;
+							case 4: SITE_CONSTRUCT_SUPER;
+							case 5: SITE_CALL_STACK;
+							default: SITE_CALL_PROP;
+						};
+					}
+
+					if (extra == SITE_LEX_GET) {
+						// Inner-scope lexical resolution (`scArgs` passed in 1..argc)
+						vm.ensureScopeCapacity(vm.scopeTop + argc + 2);
+						for (si in 0...argc) {
+							vm.sVals[vm.scopeTop] = vm.boxAt(baseSp + 1 + si);
+							vm.sWith[vm.scopeTop++] = 0;
+						}
+						var valLx:Dynamic;
+						if ((site.flags & 16) != 0) {
+							var holderLx = vm.findScopeHolder(prevF, site.propName, site.packages, (site.flags & 32) != 0);
+							while (vm.scopeTop > savedScopeTop) { vm.scopeTop--; vm.sVals[vm.scopeTop] = null; }
+							valLx = vm.scopeReference(holderLx, site.propName, site.packages);
+						} else {
+							var nkLx = wc.rm.body.namePool[site.namePoolIdx];
+							valLx = vm.resolveLex(prevF, nkLx, false);
+							while (vm.scopeTop > savedScopeTop) { vm.scopeTop--; vm.sVals[vm.scopeTop] = null; }
+						}
+						unboxDynamic(valLx, vm, baseSp);
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+					} else if (extra == SITE_GET_SLOT) {
+						var slotId = site.namePoolIdx;
+						var rawTarget = vm.boxAt(baseSp);
+						var objSl = Std.downcast(rawTarget, SwfAvm2Object);
+						if (objSl == null) vm.throwAvmError("TypeError", "Cannot access a property or method of a null object reference.", 1009);
+						var valSl:Dynamic;
+						if (objSl == vm.global) {
+							vm.readSlotAt(vm.global, wc.unitIndex, slotId, baseSp);
+						} else {
+							var stMap = objSl.isStaticContainer
+								? (objSl.classInfo != null ? objSl.classInfo.staticSlotsById : null)
+								: (objSl.classInfo != null ? objSl.classInfo.slotsById : null);
+							var stT = stMap != null ? stMap.get(slotId) : null;
+							valSl = (stT != null && objSl.clip != null) ? vm.getProperty(objSl, stT.name) : objSl.getSlot(slotId);
+							unboxDynamic(valSl, vm, baseSp);
+						}
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+					} else if (extra == SITE_SET_SLOT) {
+						var slotIdW = site.namePoolIdx;
+						var rawTargetW = vm.boxAt(baseSp);
+						var objSlW = Std.downcast(rawTargetW, SwfAvm2Object);
+						if (objSlW == null) vm.throwAvmError("TypeError", "Cannot access a property or method of a null object reference.", 1009);
+						if (objSlW == vm.global) {
+							vm.writeSlotAt(vm.global, wc.unitIndex, slotIdW, baseSp + 1);
+						} else {
+							objSlW.setSlotUnboxed(slotIdW, vm.vTags[baseSp + 1], vm.vNums[baseSp + 1], vm.vObjs[baseSp + 1]);
+							if (vm.host != null && objSlW.classInfo != null && !objSlW.isStaticContainer) {
+								var stTW = objSlW.classInfo.slotsById.get(slotIdW);
+								if (stTW != null && (objSlW.clip == vm.host.library || vm.host.isWatchedSlotProperty(stTW.name)))
+									vm.host.propertySet(objSlW, stTW.name, objSlW.getSlot(slotIdW));
+							}
+						}
+					} else if (extra == SITE_HAS_NEXT2) {
+						// inTag1/inNum1/inObj1 = objReg, inTag2/inNum2/inObj2 = idxReg
+						var targetH = SwfAvm2Runtime.boxFromValues(inTag1, inNum1, inObj1);
+						vm.vTags[baseSp + 1] = inTag2; vm.vNums[baseSp + 1] = inNum2; vm.vObjs[baseSp + 1] = inTag2 == V.TAG_OBJ ? inObj2 : null;
+						var totalLen = vm.enumerableCount(targetH);
+						var nextIdx = vm.intAt(baseSp + 1) + 1;
+						var hasMore = nextIdx <= totalLen;
+						state.setF64(64, hasMore ? (nextIdx : Float) : 0.0);
+						if (hasMore) {
+							state.setI32(80, inTag1);
+							state.setF64(88, inNum1);
+							gcObjs[sIoOff + 3] = inTag1 == V.TAG_OBJ ? inObj1 : null;
+						} else {
+							state.setI32(80, V.TAG_NULL);
+							state.setF64(88, 0.0);
+							gcObjs[sIoOff + 3] = null;
+						}
+						outTag = V.TAG_BOOL;
+						outNum = hasMore ? 1.0 : 0.0;
+					} else if (extra == SITE_HAS_NEXT) {
+						SwfAvm2ArenaOps.hasNext(vm, baseSp + 2);
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = null;
+					} else if (extra == SITE_NEXT_NAME) {
+						SwfAvm2ArenaOps.nextName(vm, baseSp + 2);
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+					} else if (extra == SITE_NEXT_VALUE) {
+						SwfAvm2ArenaOps.nextValue(vm, baseSp + 2);
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+					} else if (extra == SITE_OP_IS || extra == SITE_OP_AS || extra == SITE_INSTANCE_OF) {
+						var lhsBox = vm.boxAt(baseSp);
+						var rhsBox = vm.boxAt(baseSp + 1);
+						var okT = vm.isInstanceOf(lhsBox, rhsBox);
+						if (extra == SITE_OP_AS) {
+							if (okT) { outTag = inTag1; outNum = inNum1; outObj = inTag1 == V.TAG_OBJ ? inObj1 : null; }
+							else { outTag = V.TAG_NULL; outNum = 0.0; outObj = null; }
+						} else {
+							outTag = V.TAG_BOOL; outNum = okT ? 1.0 : 0.0;
+						}
+					} else if (extra == SITE_OP_IN) {
+						// baseSp holds obj (recv), baseSp+1 holds key
+						var objBoxIn = vm.boxAt(baseSp);
+						var dictIn = Std.downcast(objBoxIn, SwfAvm2Dictionary);
+						var existsIn = dictIn != null ? dictIn.exists(vm.boxAt(baseSp + 1)) : vm.hasProperty(objBoxIn, vm.stringAt(baseSp + 1));
+						outTag = V.TAG_BOOL; outNum = existsIn ? 1.0 : 0.0;
+					} else if (extra == SITE_DELETE_PROP) {
+						var newSp = SwfAvm2ArenaOps.remove(vm, baseSp + 1 + argc, wc.rm.body, site.namePoolIdx);
+						outTag = V.TAG_BOOL; outNum = vm.vNums[newSp - 1];
+					} else if (extra == SITE_CALL_STACK) {
+						var fnBox = vm.boxAt(baseSp);
+						var callArgc = argc > 0 ? argc - 1 : 0;
+						var fnObj = Std.downcast(fnBox, SwfAvm2Function);
+						if (fnObj != null && fnObj.runtime == vm && fnObj.methodIndex != null && @:privateAccess fnObj.nativeCall == null) {
+							var targetRecv = fnObj.owner != null ? fnObj.owner : (SwfAvm2Runtime.asObject(vm.boxAt(baseSp + 1)) ?? vm.global);
+							if (!SwfClosureJit.tryInvokeArena(vm, fnObj, vm.module.getDecodedBody(fnObj.unitIndex, fnObj.methodIndex), baseSp + 2, callArgc, baseSp)) {
+								vm.executeArenaMethod(targetRecv, fnObj.unitIndex, fnObj.methodIndex, baseSp + 2, callArgc, fnObj.capturedScopes, null, true);
+								vm.vTags[baseSp] = vm.retTag; vm.vNums[baseSp] = vm.retNum; vm.vObjs[baseSp] = vm.retTag == V.TAG_OBJ ? vm.retObj : null;
+							}
+							outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+						} else {
+							var csRes = vm.invokeValue(fnBox, vm.popBoxedArgs(baseSp + 2, callArgc));
+							unboxDynamic(csRes, vm, baseSp);
+							outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+						}
+					} else if (extra == SITE_CONSTRUCT) {
+						var ctorBox = vm.boxAt(baseSp);
+						var instC = vm.constructValue(ctorBox, vm.popBoxedArgs(baseSp + 1, argc));
+						unboxDynamic(instC, vm, baseSp);
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+					} else if (extra == SITE_CONSTRUCT_SUPER) {
+						SwfAvm2CallOps.constructSuper(vm, prevF, baseSp + 1, argc);
+					} else if (extra == SITE_GET_SUPER) {
+						var gsTarget = SwfAvm2Runtime.asObject(vm.boxAt(baseSp)) ?? activeRecv;
+						var gsVal = vm.readSuperProperty(prevF, gsTarget, site.propName);
+						unboxDynamic(gsVal, vm, baseSp);
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+					} else if (extra == SITE_SET_SUPER) {
+						var ssTarget = SwfAvm2Runtime.asObject(vm.boxAt(baseSp)) ?? activeRecv;
+						vm.writeSuperProperty(prevF, ssTarget, site.propName, vm.boxAt(baseSp + 1));
+					} else if (extra == SITE_APPLY_TYPE) {
+						SwfAvm2ArenaOps.applyType(vm, baseSp + 1 + argc, argc);
+						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
+					} else if (extra == SITE_NEW_ACTIVATION) {
+						SwfAvm2ArenaOps.activation(vm, baseSp, wc.rm.body);
+						outTag = vm.vTags[baseSp]; outNum = 0.0; outObj = vm.vObjs[baseSp];
+					} else if (extra == SITE_NEW_FUNCTION) {
+						var captured = [for (si in 0...argc) new swf.avm2.SwfAvm2Value.SwfAvm2ScopeEntry(vm.boxAt(baseSp + 1 + si), false)];
+						outTag = V.TAG_OBJ;
+						outObj = new SwfAvm2Function(vm, null, site.namePoolIdx, null, wc.unitIndex, null, null, -1, captured);
+					} else if (extra == SITE_MOPS) {
+						var mOp = site.namePoolIdx;
+						var dm = @:privateAccess vm.ensureDomainMemory();
+						var isLoad = mOp <= Op.MOPS_LF64;
+						var addrM = vm.intAt(isLoad ? (baseSp + 1) : (baseSp + 2));
+						if (isLoad) {
+							switch (mOp) {
+								case Op.MOPS_LI8: outTag = V.TAG_INT; outNum = dm.mopsLi8(addrM);
+								case Op.MOPS_LI16: outTag = V.TAG_INT; outNum = dm.mopsLi16(addrM);
+								case Op.MOPS_LI32: outTag = V.TAG_INT; outNum = dm.mopsLi32(addrM);
+								case Op.MOPS_LF32: outTag = V.TAG_FLOAT; outNum = dm.mopsLf32(addrM);
+								default: outTag = V.TAG_FLOAT; outNum = dm.mopsLf64(addrM);
+							}
+						} else {
+							switch (mOp) {
+								case Op.MOPS_SI8: dm.mopsSi8(addrM, vm.intAt(baseSp + 1));
+								case Op.MOPS_SI16: dm.mopsSi16(addrM, vm.intAt(baseSp + 1));
+								case Op.MOPS_SI32: dm.mopsSi32(addrM, vm.intAt(baseSp + 1));
+								case Op.MOPS_SF32: dm.mopsSf32(addrM, vm.numAt(baseSp + 1));
+								default: dm.mopsSf64(addrM, vm.numAt(baseSp + 1));
+							}
+						}
+					} else if (extra == SITE_NEW_OBJ_DYN) {
+						var isAppendObj = (site.flags & 64) != 0;
+						var recDyn:SwfAvm2Record = isAppendObj ? cast vm.vObjs[baseSp] : new SwfAvm2Record();
+						var pairs = argc >> 1;
+						for (pi in 0...pairs) {
+							var kSlot = baseSp + 1 + (pi << 1);
+							var vSlot = kSlot + 1;
+							var kStrObj = vm.stringAt(kSlot);
+							if (vm.vTags[vSlot] == V.TAG_OBJ) vm.refMutatedSinceGc = true;
+							recDyn.setShapePropUnboxed(kStrObj, vm.vTags[vSlot], vm.vNums[vSlot], vm.vObjs[vSlot]);
+						}
+						if (!isAppendObj) {
+							outTag = V.TAG_OBJ;
+							outObj = recDyn;
+						}
+					} else if (extra == SITE_NEW_ARR_DYN) {
+						var isAppendArr = (site.flags & 64) != 0;
+						var arrDyn:Array<Dynamic> = isAppendArr ? cast vm.vObjs[baseSp] : [];
+						for (ai in 0...argc)
+							arrDyn.push(vm.boxAt(baseSp + 1 + ai));
+						if (!isAppendArr) {
+							outTag = V.TAG_OBJ;
+							outObj = arrDyn;
+						}
+					} else if (extra == SITE_THROW) {
+						vm.throwAt(baseSp);
+					} else if (extra == SITE_CALL_SUPER) {
 						var sRecv = SwfAvm2Runtime.asObject(vm.boxAt(baseSp)) ?? activeRecv;
 						var parent = wc.cls != null ? wc.cls.superClass : null;
 						var handledSuper = false;
@@ -3382,15 +4268,18 @@ class SwfWholeJit {
 
 				case WSLOW_THIS_SLOT: {
 					var slotId = siteIdx;
+					var isStRecv = activeRecv != null && activeRecv.isStaticContainer;
+					var slotMap = (activeRecv != null && activeRecv.classInfo != null)
+						? (isStRecv ? activeRecv.classInfo.staticSlotsById : activeRecv.classInfo.slotsById) : null;
 					if (extra == 0) {
-						var stTrait = activeRecv != null && activeRecv.classInfo != null ? activeRecv.classInfo.slotsById.get(slotId) : null;
-						var val:Dynamic = stTrait != null ? vm.getProperty(activeRecv, stTrait.name) : (activeRecv != null ? activeRecv.getSlot(slotId) : SwfAvm2Undefined.VALUE);
+						var stTrait = slotMap != null ? slotMap.get(slotId) : null;
+						var val:Dynamic = (stTrait != null && !isStRecv) ? vm.getProperty(activeRecv, stTrait.name) : (activeRecv != null ? activeRecv.getSlot(slotId) : SwfAvm2Undefined.VALUE);
 						unboxDynamic(val, vm, baseSp);
 						outTag = vm.vTags[baseSp]; outNum = vm.vNums[baseSp]; outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
 					} else if (activeRecv != null) {
 						activeRecv.setSlotUnboxed(slotId, inTag1, inNum1, inObj1);
-						if (vm.host != null && activeRecv.classInfo != null) {
-							var stTrait = activeRecv.classInfo.slotsById.get(slotId);
+						if (vm.host != null && slotMap != null && !isStRecv) {
+							var stTrait = slotMap.get(slotId);
 							if (stTrait != null && (activeRecv.clip == vm.host.library || vm.host.isWatchedSlotProperty(stTrait.name)))
 								vm.host.propertySet(activeRecv, stTrait.name, activeRecv.getSlot(slotId));
 						}
@@ -3460,6 +4349,7 @@ class SwfWholeJit {
 		var propName = lateKey != null ? lateKey : site.propName;
 		if (Std.isOfType(rObj, SwfAvm2Object)) {
 			var obj:SwfAvm2Object = cast rObj;
+			if (obj.jitHdr == null) obj.ensureJitHeader();
 			var gk = obj.icGuardKey > 0 ? obj.icGuardKey : obj.clipGuardKey;
 			if (gk <= 0 || obj.isStaticContainer) return;
 			var cls = obj.classInfo;
@@ -3484,7 +4374,7 @@ class SwfWholeJit {
 			}
 		} else if (Std.isOfType(rObj, SwfAvm2Record)) {
 			var rec:SwfAvm2Record = cast rObj;
-			if (rec.canUseShapeFastPath() && rec.shape.shapeId > 0) {
+			if (rec.canUseShapeFastPath() && rec.shape.shapeId > 0 && rec.shape.shapeId < 0x08000000) {
 				var rSlot = rec.shape.getSlot(propName);
 				if (rSlot >= 0) {
 					var wayKind = rSlot < 4 ? WAY_REC_INLINE : WAY_REC_EXT;
@@ -3547,6 +4437,7 @@ class SwfWholeJit {
 
 		if (Std.isOfType(rObj, SwfAvm2Object)) {
 			var obj:SwfAvm2Object = cast rObj;
+			if (obj.jitHdr == null) obj.ensureJitHeader();
 			var gk = obj.icGuardKey > 0 ? obj.icGuardKey : obj.clipGuardKey;
 			if (gk <= 0 || obj.isStaticContainer) return;
 			if (vm.host != null && (obj.clip == vm.host.library || (obj.clip != null && !vm.hostIsFiltered) || !unwatched))
@@ -3579,10 +4470,11 @@ class SwfWholeJit {
 			}
 		} else if (Std.isOfType(rObj, SwfAvm2Record)) {
 			var rec:SwfAvm2Record = cast rObj;
-			if (rec.canUseShapeFastPath() && rec.shape.shapeId > 0) {
+			if (rec.canUseShapeFastPath() && rec.shape.shapeId > 0 && rec.shape.shapeId < 0x08000000) {
 				var rSlot = rec.shape.getSlot(propName);
-				if (rSlot >= 0 && rSlot < 4) {
-					SwfSljitNative.bindWholePropWay(wc.bundlePtr, wc.methodSlot, siteIdx, 0x60000000 | rec.shape.shapeId, WAY_REC_INLINE, 0, 0, rSlot, 2, lateKey);
+				if (rSlot >= 0) {
+					var wKind = rSlot < 4 ? WAY_REC_INLINE : WAY_REC_EXT;
+					SwfSljitNative.bindWholePropWay(wc.bundlePtr, wc.methodSlot, siteIdx, 0x60000000 | rec.shape.shapeId, wKind, 0, 0, rSlot, 2, lateKey);
 					return;
 				}
 			}
@@ -3615,13 +4507,15 @@ class SwfWholeJit {
 		var qualKey:Null<String> = (site.namePoolIdx >= 0 && site.namePoolIdx < wc.rm.body.namePool.length)
 			? switch (wc.rm.body.namePool[site.namePoolIdx]) { case RQName(_, pkg, q) if (pkg != ""): q; default: null; } : null;
 		if (isLex) {
-			if (activeRecv != null && activeRecv != vm.global && !activeRecv.isStaticContainer && !activeRecv.hasInstanceAccessors && activeRecv.nameSlots == null) {
+			if (activeRecv != null && activeRecv != vm.global && !activeRecv.hasInstanceAccessors && activeRecv.nameSlots == null) {
 				var cls = activeRecv.classInfo;
-				var mKey = (qualKey != null && cls != null && cls.methods.exists(qualKey)) ? qualKey : name;
+				var mMapL = cls == null ? null : (activeRecv.isStaticContainer ? cls.staticMethods : cls.methods);
+				var gMapL = cls == null ? null : (activeRecv.isStaticContainer ? cls.staticGetters : cls.getters);
+				var mKey = (qualKey != null && mMapL != null && mMapL.exists(qualKey)) ? qualKey : name;
 				var hasDynOverride = activeRecv.hasDynProp(name);
-				if (!hasDynOverride && cls != null && !cls.getters.exists(mKey) && !cls.getters.exists(name) && cls.methods.exists(mKey)
+				if (!hasDynOverride && cls != null && mMapL != null && !gMapL.exists(mKey) && !gMapL.exists(name) && mMapL.exists(mKey)
 					&& !(activeRecv.clip != null && @:privateAccess activeRecv.isDeferredHostMethod(name))) {
-					var trait = cls.methods.get(mKey);
+					var trait = mMapL.get(mKey);
 					tryBindTargetMethodToCallIc(vm, wc, siteIdx, activeRecv, cls, trait.unitIndex, trait.methodIndex);
 					vm.executeArenaMethod(activeRecv, trait.unitIndex, trait.methodIndex, dst + 1, argc, null, null, true);
 					if (wantRet) {
@@ -3653,14 +4547,32 @@ class SwfWholeJit {
 			var raw:Dynamic = vm.vObjs[dst];
 			if (Std.isOfType(raw, SwfAvm2Object)) {
 				var obj:SwfAvm2Object = cast raw;
-				if (!obj.disposed && !obj.isStaticContainer && !obj.hasInstanceAccessors && obj.nameSlots == null) {
+				if (!obj.disposed && !obj.hasInstanceAccessors && obj.nameSlots == null) {
 					var cls = obj.classInfo;
-					var mKey = (qualKey != null && cls != null && cls.methods.exists(qualKey)) ? qualKey : name;
-					if (!obj.hasDynProp(name) && cls != null && !cls.getters.exists(mKey) && !cls.getters.exists(name) && cls.methods.exists(mKey)
+					var mMap = cls == null ? null : (obj.isStaticContainer ? cls.staticMethods : cls.methods);
+					var gMap = cls == null ? null : (obj.isStaticContainer ? cls.staticGetters : cls.getters);
+					var mKey = (qualKey != null && mMap != null && mMap.exists(qualKey)) ? qualKey : name;
+					if (!obj.hasDynProp(name) && cls != null && mMap != null && !gMap.exists(mKey) && !gMap.exists(name) && mMap.exists(mKey)
 						&& !(obj.clip != null && @:privateAccess obj.isDeferredHostMethod(name))) {
-						var trait = cls.methods.get(mKey);
+						var trait = mMap.get(mKey);
 						tryBindTargetMethodToCallIc(vm, wc, siteIdx, obj, cls, trait.unitIndex, trait.methodIndex);
 						vm.executeArenaMethod(obj, trait.unitIndex, trait.methodIndex, dst + 1, argc, null, null, true);
+						if (wantRet) {
+							vm.vTags[dst] = vm.retTag; vm.vNums[dst] = vm.retNum; vm.vObjs[dst] = vm.retTag == V.TAG_OBJ ? vm.retObj : null;
+						}
+						return;
+					}
+				}
+			} else if (Std.isOfType(raw, SwfAvm2Class)) {
+				var cObj:SwfAvm2Class = cast raw;
+				var clsS = cObj.classInfo;
+				if (clsS != null && cObj.runtime == vm) {
+					var stObj = vm.ensureClassStatics(clsS);
+					var mKeyS = (qualKey != null && clsS.staticMethods.exists(qualKey)) ? qualKey : name;
+					if (stObj != null && !stObj.disposed && !stObj.hasInstanceAccessors && !stObj.hasDynProp(name)
+						&& !clsS.staticGetters.exists(mKeyS) && !clsS.staticGetters.exists(name) && clsS.staticMethods.exists(mKeyS)) {
+						var stTrait = clsS.staticMethods.get(mKeyS);
+						vm.executeArenaMethod(stObj, stTrait.unitIndex, stTrait.methodIndex, dst + 1, argc, null, null, true);
 						if (wantRet) {
 							vm.vTags[dst] = vm.retTag; vm.vNums[dst] = vm.retNum; vm.vObjs[dst] = vm.retTag == V.TAG_OBJ ? vm.retObj : null;
 						}
@@ -3741,15 +4653,19 @@ class SwfWholeJit {
 				var mSlot = mJit.bundle.getJitSlot(tBody.globalBodyId);
 				if (mSlot >= 0) tPlan = mJit.plans[mSlot];
 			}
+			if (tPlan != null && tPlan.isStatic != targetObj.isStaticContainer)
+				tPlan = null;
 			if (tPlan == null) {
-				if (tBody.lazyWholePlan != null)
-					tPlan = cast tBody.lazyWholePlan;
-				else if (vm.host == null || ++tBody.mixedHeat >= 24)
-					tPlan = SwfMixedJit.getOrCompileLazyWhole(vm.module, targetCls, tBody);
+				if (tBody.lazyWholePlan != null) {
+					var lpC:MixedPlan = cast tBody.lazyWholePlan;
+					if (lpC.isStatic == targetObj.isStaticContainer) tPlan = lpC;
+				} else if (vm.host == null || ++tBody.mixedHeat >= 8) {
+					tPlan = SwfMixedJit.getOrCompileLazyWhole(vm.module, targetCls, tBody, targetObj.isStaticContainer, false);
+				}
 			}
 			if (tPlan != null) {
 				var twc = tPlan.wholeCompiled;
-				if (twc != null && twc.bundlePtr != null) {
+				if (twc != null && twc.bundlePtr != null && !twc.isVariadic && twc.rm.body.handlers.length == 0 && twc.isStaticMethod == targetObj.isStaticContainer) {
 					if (tPlan.casts.length == 0) {
 						wc.addBoundCallee(twc);
 						SwfSljitNative.bindWholeCallWay(wc.bundlePtr, wc.methodSlot, siteIdx, gk, twc.bundlePtr, twc.methodSlot, 1, 0, 0);

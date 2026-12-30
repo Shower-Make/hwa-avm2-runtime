@@ -119,6 +119,12 @@ private class CompareSession {
 
 class SwfAvm2FlashCompare {
 	static function main():Void {
+		for (arg in Sys.args()) if (StringTools.startsWith(arg, "--expect-whole-abi=")) {
+			var expected = Std.parseInt(arg.substr("--expect-whole-abi=".length));
+			var actual = swf.avm2.jit.SwfSljitNative.getWholeAbiVersion();
+			if (expected != actual)
+				throw 'WholeJIT ABI mismatch: expected $expected, native library reports $actual';
+		}
 		var modes = ["tape", "typed", "jit"];
 		var sessions = [for (m in modes) new CompareSession(m)];
 		var stats = Sys.args().contains("--stats");

@@ -1,6 +1,6 @@
 # 第三方依赖与许可声明（Third-Party Notices）
 
-本项目（Here_We_Are，Haxe / Heaps 格斗游戏）直接引用了以下第三方库、运行时与资源工具。
+本文件保留 HWA AVM2 Runtime 及其来源项目 Here_We_Are 的第三方声明。Heaps、游戏资源工具等宿主依赖不属于独立运行时的构建要求。
 依据各库所采用的许可证（主要为 MIT），本项目在此保留其原始版权声明与许可文本；
 MIT 许可证要求：在分发包含相关代码的软件时，必须随附上述版权声明和本许可文本。
 
@@ -110,3 +110,31 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 miniaudio 的另一个可选项为 **Public Domain（Unlicense）**，见
 <https://unlicense.org/>，作者将代码完全奉献至公有领域，无任何限制。
+
+### BSD 2-Clause License（适用于 SLJIT，`native/avm2_sljit/sljit_src/`）
+
+```text
+Stack-less Just-In-Time compiler
+
+Copyright Zoltan Herczeg (hzmester@freemail.hu). All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are
+permitted provided that the following conditions are met:
+
+  1. Redistributions of source code must retain the above copyright notice, this list of
+     conditions and the following disclaimer.
+
+  2. Redistributions in binary form must reproduce the above copyright notice, this list
+     of conditions and the following disclaimer in the documentation and/or other materials
+     provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER(S) AND CONTRIBUTORS ``AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+SHALL THE COPYRIGHT HOLDER(S) OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

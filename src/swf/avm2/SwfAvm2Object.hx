@@ -27,10 +27,11 @@ class SwfAvm2Object {
 
 	/**
 	 * Packed 32-bit O(1) inline-cache guard key (`-1` when slow-path checks are required):
-	 * - `0x00000001..0x0FFFFFFF`: pure class instance (`clip == null && uiPeer == null && shape.propCount == 0`), equals `classInfo.vtableId`.
+	 * - `0x00000001..0x00003FFE`: pure class instance (`clip == null && uiPeer == null && shape.propCount == 0`), equals `classInfo.vtableId`.
+	 * - `0x00004001..0x00007FFE`: class statics with an empty shape, `0x4000 | vtableId`.
 	 * - `0x10000000..0x1FFFFFFF`: UI peer instance (`clip == null && uiPeer != null && shape.propCount == 0`), `(0x10000000 | (vt << 5) | uiPeer.kind)`.
 	 * - `0x20000000..0x2FFFFFFF`: pure dynamic shape object (`clip == null && uiPeer == null && classInfo == null && shape.shapeId > 0`).
-	 * - `0x40000000..0x7FFFFFFF`: dynamic class instance with hidden-class shape (`(0x40000000 | (vt << 16) | shape.shapeId)`).
+	 * - `0x40000000..0x5FFFFFFF`: dynamic class instance with hidden-class shape (`(0x40000000 | (vt << 16) | shape.shapeId)`).
 	 */
 	public var icGuardKey:Int = -1;
 	/** Packed single-int guard key `[0x00010000..0x0FFFBFFF]` for non-UI MovieClip instances (`-1` otherwise). */
@@ -184,6 +185,12 @@ class SwfAvm2Object {
 	inline function set_classInfo(v:Null<AbcClassInfo>):Null<AbcClassInfo> {
 		this.classInfo = v;
 		refreshIcGuardKey();
+		#if hl
+		if (v != null && jitHdr == null)
+			ensureJitHeader();
+		else if (jitHdr != null)
+			refreshJitHeader();
+		#end
 		return v;
 	}
 
@@ -194,9 +201,17 @@ class SwfAvm2Object {
 	}
 
 	public inline function refreshIcGuardKey():Void {
-		if (disposed || isStaticContainer || hasMapProps || hasInstanceAccessors || nameSlots != null || shape == null) {
+		if (disposed || hasMapProps || hasInstanceAccessors || nameSlots != null || shape == null) {
 			icGuardKey = -1;
 			clipGuardKey = -1;
+			return;
+		}
+		if (isStaticContainer) {
+			clipGuardKey = -1;
+			// Leave shaped statics to property lookup, including dynamic method overrides.
+			var vt = classInfo != null ? classInfo.vtableId : 0;
+			icGuardKey = clip == null && uiPeer == null && shape.propCount == 0
+				&& vt > 0 && vt <= SwfAbcModule.MAX_GLOBAL_VTABLE_ID ? 0x4000 | vt : -1;
 			return;
 		}
 		if (clip != null) {
@@ -216,8 +231,9 @@ class SwfAvm2Object {
 				icGuardKey = classInfo != null ? classInfo.vtableId : 0x20000000;
 			} else if (shape.shapeId > 0) {
 				if (classInfo == null) {
-					icGuardKey = 0x20000000 | shape.shapeId;
-				} else if (classInfo.vtableId > 0 && classInfo.vtableId < 0x3FFF && shape.shapeId < 0xFFFF) {
+					icGuardKey = shape.shapeId < 0x10000000 ? 0x20000000 | shape.shapeId : -1;
+				} else if (classInfo.vtableId > 0 && classInfo.vtableId < 0x2000 && shape.shapeId < 0xFFFF) {
+					// WholeJIT property sites also use 0x60000000+ for record guards.
 					icGuardKey = 0x40000000 | (classInfo.vtableId << 16) | shape.shapeId;
 				} else {
 					icGuardKey = -1;
@@ -246,7 +262,7 @@ class SwfAvm2Object {
 		refreshIcGuardKey();
 		initSlotDefaults();
 		#if hl
-		if (classInfo != null && !isStaticContainer)
+		if (classInfo != null)
 			ensureJitHeader();
 		#end
 	}
@@ -305,8 +321,8 @@ class SwfAvm2Object {
 			ensureSlotCapacity(0);
 			len = slotTags.length;
 		}
-		var wholeVt = (classInfo != null && !isStaticContainer && !hasMapProps && !hasInstanceAccessors
-			&& nameSlots == null && !disposed) ? classInfo.vtableId : -1;
+		var wholeVt = (classInfo != null && !hasMapProps && !hasInstanceAccessors
+			&& nameSlots == null && !disposed) ? (isStaticContainer ? (0x4000 | classInfo.vtableId) : classInfo.vtableId) : -1;
 		var flags = (clip != null ? 1 : 0) | (uiPeer != null ? 2 : 0) | (isDynamicObject() ? 4 : 0)
 			| ((hasMapProps || hasInstanceAccessors || nameSlots != null) ? 8 : 0);
 		var shId = shape != null ? shape.shapeId : -1;
@@ -648,6 +664,7 @@ class SwfAvm2Object {
 					dynTags.resize(nIdx + 1);
 					dynNums.resize(nIdx + 1);
 					dynObjs.resize(nIdx + 1);
+					#if hl SwfAvm2Array.ensureBoxed(dynObjs); #end
 				}
 				if (tag == SwfAvm2Value.TAG_OBJ)
 					markRefMutated();

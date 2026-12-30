@@ -425,22 +425,22 @@ class SwfAvm2Builtins {
 		if (Std.isOfType(target, SwfAvm2Record)) {
 			var record:SwfAvm2Record = cast target;
 			if (property == "hasOwnProperty" || property == "propertyIsEnumerable")
-				return new SwfAvm2Function(runtime, null, null, args -> record.values.exists(toString(arg(args, 0, ""))));
+				return new SwfAvm2Function(runtime, null, null, args -> record.hasOwnPropFast(toString(arg(args, 0, ""))));
 			if (property == "setPropertyIsEnumerable")
 				return new SwfAvm2Function(runtime, null, null, _ -> SwfAvm2Undefined.VALUE);
 			if (property == "isPrototypeOf")
 				return new SwfAvm2Function(runtime, null, null, _ -> false);
-			if (property == "getStackTrace" && record.values.exists("__errorClass"))
+			if (property == "getStackTrace" && record.hasOwnPropFast("__errorClass"))
 				return new SwfAvm2Function(runtime, null, null, _ -> {
-					var msg = toString(record.values.get("message"));
-					var nm = toString(record.values.get("name"));
+					var msg = toString(record.peekPropBoxed("message"));
+					var nm = toString(record.peekPropBoxed("name"));
 					msg == "" ? nm : '$nm: $msg';
 				});
 			if (property == "toString")
 				return new SwfAvm2Function(runtime, null, null, _ -> {
-					if (record.values.exists("__errorClass")) {
-						var msg = toString(record.values.get("message"));
-						var nm = toString(record.values.get("name"));
+					if (record.hasOwnPropFast("__errorClass")) {
+						var msg = toString(record.peekPropBoxed("message"));
+						var nm = toString(record.peekPropBoxed("name"));
 						return msg == "" ? nm : '$nm: $msg';
 					}
 					return "[object Object]";

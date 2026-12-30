@@ -409,6 +409,9 @@ class AbcClassInfo {
 	var _subtypeCache:Null<Map<String, Bool>> = null;
 	var _classSubtypeCache:Null<Map<Int, Bool>> = null;
 	public var maxSlotId:Int = 0;
+	public var hasInstanceGetters:Bool = false;
+	public var hasInstanceSetters:Bool = false;
+	public final slotLookupNames:Array<String> = [];
 	public final slotTypeCodes:Array<Int> = [];
 	public final slotTypeNames:Array<String> = [];
 	public final slotDefTags:Array<Int> = [];
@@ -450,6 +453,10 @@ class AbcClassInfo {
 	}
 
 	public function buildUnboxedSlotLayout():Void {
+		hasInstanceGetters = false;
+		for (_ in getters) { hasInstanceGetters = true; break; }
+		hasInstanceSetters = false;
+		for (_ in setters) { hasInstanceSetters = true; break; }
 		buildLayoutSide(slotsById, false);
 		buildLayoutSide(staticSlotsById, true);
 		frameMethods.clear();
@@ -486,16 +493,20 @@ class AbcClassInfo {
 		dTags.resize(len);
 		dNums.resize(len);
 		dObjs.resize(len);
+		if (!isStatic) slotLookupNames.resize(len);
 		for (i in 0...len) {
 			codes[i] = SwfAvm2Value.TYPE_ANY;
 			names[i] = "*";
 			dTags[i] = SwfAvm2Value.TAG_UNSET;
 			dNums[i] = 0.0;
 			dObjs[i] = null;
+			if (!isStatic) slotLookupNames[i] = null;
 		}
 		for (sid => st in map) {
 			codes[sid] = st.typeCode;
 			names[sid] = st.typeName;
+			if (!isStatic && slotsByName.get(st.name) == st && !getters.exists(st.name) && !setters.exists(st.name))
+				slotLookupNames[sid] = st.name;
 			var dv:Dynamic = st.defaultValue;
 			if (SwfAvm2Undefined.is(dv)) {
 				dTags[sid] = SwfAvm2Value.TAG_UNDEFINED;

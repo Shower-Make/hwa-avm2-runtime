@@ -4,8 +4,8 @@
   "license": "MIT",
   "tags": ["avm2", "swf", "jit", "hashlink", "sljit"],
   "description": "High-performance AVM2 and SWF runtime with a whole-method SLJIT backend.",
-  "version": "0.1.0",
-  "releasenote": "Initial extraction baseline from Here_We_Are Phase 3.",
+  "version": "0.2.0",
+  "releasenote": "Expand WholeJIT lowering, add native ABI compatibility checks, and verify full-VM rollback.",
   "contributors": ["Shower-Make"],
   "dependencies": {
     "format": "3.8.0"

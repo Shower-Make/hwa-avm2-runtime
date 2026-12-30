@@ -1,0 +1,6 @@
+-cp src
+-cp testing
+-lib format
+-D analyzer-optimize
+-main SwfAvm2WholeJitExpansionTest
+-hl testing/swf-avm2-whole-jit-expansion.hl

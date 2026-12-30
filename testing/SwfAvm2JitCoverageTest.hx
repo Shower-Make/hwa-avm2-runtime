@@ -355,6 +355,8 @@ class SwfAvm2JitCoverageTest {
 			var reasonMixed = backend != "tape" ? "-" : mixedReasons.exists(id) ? mixedReasons[id]
 				: kind == "other" ? "non-trait" : "other";
 			if (p != null && backend == "mixed") {
+				if (p.wholeCompiled != null && p.wholeCompiled.bundlePtr != null)
+					features.push("wholeCompiled");
 				if (bd.handlers.length > 0) features.push("handlerTape");
 				if (p.guardedCalls > 0) features.push("guardedCall");
 				if (p.foldedIntegers > 0) features.push("foldedIntegers");
