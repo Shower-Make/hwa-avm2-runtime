@@ -20,7 +20,7 @@ if [[ -z "${HL_INCLUDE:-}" || -z "${HL_LIB:-}" ]]; then
       fi
     fi
     if [[ -z "${HL_INCLUDE:-}" ]]; then
-      for cand in "${HL_BIN_DIR}/include" "${HL_BIN_DIR}/src" "${HL_BIN_DIR}/../include" "/usr/local/include" "/usr/include"; do
+      for cand in "${HL_BIN_DIR}/include" "${HL_BIN_DIR}/src" "${HL_BIN_DIR}/../include" "${HL_BIN_DIR}/../hl_build/src" "/usr/local/include" "/usr/include"; do
         if [[ -f "${cand}/hl.h" ]]; then
           HL_INCLUDE="$(cd "${cand}" && pwd)"
           break

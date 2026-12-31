@@ -26,7 +26,6 @@ class SwfMovieClipInstance {
 	static final EMPTY_FILTERS:Array<SwfFilterSpec> = [];
 	static final EMPTY_NESTED:Array<{depth:Int, state:ClipState}> = [];
 
-	static final scratchPresentPool:Array<Map<Int, Bool>> = [];
 	static final scratchStalePool:Array<Array<Int>> = [];
 	static final childrenMapPool:Array<Map<Int, SwfTimelineChild>> = [];
 	static final EMPTY_DISPOSED_CHILDREN:Map<Int, SwfTimelineChild> = new Map();
@@ -55,6 +54,7 @@ class SwfMovieClipInstance {
 	public final characterId:Int;
 	public final runtimeRef:Null<ISwfTimelineRuntime>;
 	public var parentClip(default, null):Null<SwfMovieClipInstance>;
+	public var avm2Peer:Null<Dynamic> = null;
 	public var scriptQueue:Null<ISwfFrameScriptQueue>;
 	public var onPlayback:Null<(Int, Bool)->Void>;
 	public var onSound:Null<SwfSoundEvent->Void>;
@@ -66,10 +66,14 @@ class SwfMovieClipInstance {
 	final backend:SwfTimelineDisplay;
 	final createLeaf:Null<SwfSymbol->IDisplayNode>;
 	final runtime:Null<ISwfTimelineRuntime>;
+	final avm2:Null<SwfAvm2Runtime>;
 	final frames:Array<SwfFrame>;
 	final selfSymbol:Null<SwfSymbol>;
 	var children:Map<Int, SwfTimelineChild>;
+	var childCount = 0;
 	var _named:Null<Map<String, SwfTimelineChild>> = null;
+	var _namedKeys:Null<Array<String>> = null;
+	public inline function namedDisplayNames():Null<Array<String>> return _namedKeys;
 	var masks:SwfMaskStack;
 	var initialized = false;
 	var disposed = false;
@@ -99,6 +103,7 @@ class SwfMovieClipInstance {
 		this.backend = backend;
 		this.createLeaf = createLeaf;
 		this.runtime = runtime;
+		this.avm2 = Std.downcast(runtime, SwfAvm2Runtime);
 		this.runtimeRef = runtime;
 		this.characterId = characterId;
 		this.parentClip = parentClip;
@@ -299,8 +304,9 @@ class SwfMovieClipInstance {
 		for (depth => item in children) if (item == child) {
 			if (transferred == null) transferred = [];
 			transferred.set(depth, child.instanceId);
-			children.remove(depth);
+			if (children.remove(depth)) childCount--;
 			_named.remove(name);
+			if (_namedKeys != null) _namedKeys.remove(name);
 			var takenClip = child.clip;
 			if (destination != null) destination.addChild(child.node);
 			else child.node.remove();
@@ -321,8 +327,9 @@ class SwfMovieClipInstance {
 		for (depth => item in children) if (item == child) {
 			if (transferred == null) transferred = [];
 			transferred.set(depth, child.instanceId);
-			children.remove(depth);
+			if (children.remove(depth)) childCount--;
 			_named.remove(name);
+			if (_namedKeys != null) _namedKeys.remove(name);
 			if (disposeChild) {
 				child.dispose();
 			} else {
@@ -342,7 +349,6 @@ class SwfMovieClipInstance {
 			if (nested == null) nested = [];
 			nested.push({depth:depth, state:child.clip.captureTimeline()});
 		}
-		var avm2 = Std.downcast(runtime, SwfAvm2Runtime);
 		var uid = avm2 != null ? avm2.clipUidFor(this) : 0;
 		return {frame:currentFrame, playing:playing, nested:nested ?? EMPTY_NESTED, transferred:transferred?.copy(), clipUid:uid};
 	}
@@ -354,7 +360,7 @@ class SwfMovieClipInstance {
 		if (rebuild) enterFrame(state.frame, false, false, false);
 		playing = state.playing;
 		if (state.clipUid != null && state.clipUid > 0)
-			Std.downcast(runtime, SwfAvm2Runtime)?.rebindRestoredClip(this, state.clipUid);
+			avm2?.rebindRestoredClip(this, state.clipUid);
 		for (item in state.nested) children.get(item.depth)?.clip?.restoreTimeline(item.state);
 	}
 
@@ -414,16 +420,22 @@ class SwfMovieClipInstance {
 	}
 
 	function tickPlacedChildClips():Void {
-		if (frames.length == 0) return;
+		if (frames.length == 0 || childCount == 0) return;
 		var placements = frames[currentFrame].placements;
+		// Snapshot references before callbacks can remove or replace siblings.
+		var first:SwfMovieClipInstance = null;
 		var childClips:Array<SwfMovieClipInstance> = null;
 		for (placement in placements) {
 			var child = children.get(placement.depth);
 			if (child != null && child.clip != null) {
-				if (childClips == null) childClips = [];
-				childClips.push(child.clip);
+				if (first == null) first = child.clip;
+				else {
+					if (childClips == null) childClips = [];
+					childClips.push(child.clip);
+				}
 			}
 		}
+		if (first != null && first.parentClip == this && !first.disposed) first.tick();
 		if (childClips != null) {
 			for (clip in childClips) if (clip != null && clip.parentClip == this && !clip.disposed) clip.tick();
 		}
@@ -587,9 +599,8 @@ class SwfMovieClipInstance {
 				if (first && notifyCreate && runtime != null) runtime.onCreate(this);
 				first = false;
 				for (clip in added) clip.start(true, true);
-				var avm2Rt = Std.downcast(runtime, SwfAvm2Runtime);
-				if (avm2Rt != null && !disposed)
-					avm2Rt.onTimelineFrameApplied(this);
+				if (avm2 != null && !disposed)
+					avm2.onTimelineFrameApplied(this);
 				if (fireFrameScript && !disposed && frames.length != 0) {
 					for (sound in frames[index].sounds) dispatchSound(sound);
 					if (runtime != null) runtime.onFrame(this);
@@ -605,121 +616,138 @@ class SwfMovieClipInstance {
 		pendingFrame = -1;
 	}
 
+	// Snapshot stale depths in the existing map order before disposal callbacks run.
+	function removeStaleChildren():Void {
+		var staleDepths:Array<Int> = scratchStalePool.length > 0 ? scratchStalePool.pop() : [];
+		for (depth in children.keys())
+			if (children.get(depth).seenFrame != frameSerial)
+				staleDepths.push(depth);
+		for (depth in staleDepths) {
+			var stale = children.get(depth);
+			if (stale != null) stale.dispose();
+			if (children.remove(depth)) childCount--;
+		}
+		staleDepths.resize(0);
+		if (scratchStalePool.length < 32) scratchStalePool.push(staleDepths);
+	}
+
 	function applyFrame(index:Int):Array<SwfMovieClipInstance> {
 		var frame = frames[index];
 		var added:Array<SwfMovieClipInstance> = null;
 		if (_named != null) _named.clear();
+		if (_namedKeys != null) _namedKeys.resize(0);
 
-		var present:Map<Int, Bool> = scratchPresentPool.length > 0 ? scratchPresentPool.pop() : new Map<Int, Bool>();
-		var staleDepths:Array<Int> = scratchStalePool.length > 0 ? scratchStalePool.pop() : [];
-
-		try {
-			var retained:Map<Int, Int> = null;
+		// Mark surviving depths in place. Stable frames need neither a temporary
+		// presence map nor IntMap.keys(), which allocates a snapshot on HashLink.
+		var unseen = childCount;
+		var retained:Map<Int, Int> = null;
+		if (unseen > 0 || transferred != null) {
 			for (placement in frame.placements) {
 				if (transferred != null && transferred.get(placement.depth) == placement.instanceId) {
 					if (retained == null) retained = [];
 					retained.set(placement.depth, placement.instanceId);
-				} else present.set(placement.depth, true);
+				} else if (unseen > 0) {
+					var old = children.get(placement.depth);
+					if (old != null && old.seenFrame != frameSerial) {
+						old.seenFrame = frameSerial;
+						unseen--;
+						if (unseen == 0 && transferred == null) break;
+					}
+				}
 			}
 			transferred = retained;
-			for (depth in children.keys())
-				if (!present.exists(depth))
-					staleDepths.push(depth);
-			for (depth in staleDepths) {
-				var stale = children.get(depth);
-				if (stale != null) stale.dispose();
-				children.remove(depth);
+			if (unseen > 0) removeStaleChildren();
+		}
+
+		var displayIndex = 0;
+		var usedMask = false;
+		if (masks != null) masks.begin();
+		for (placement in frame.placements) {
+			if (retained != null && retained.get(placement.depth) == placement.instanceId) continue;
+			var resMovie = movie;
+			var resSym = movie == null ? null : movie.symbols.get(placement.characterId);
+			if (resSym == null && movie != null) {
+				var imp = movie.importedSymbols.get(placement.characterId);
+				if (imp != null && imp.library != null && imp.externalCharacterId != null) {
+					resMovie = imp.library;
+					resSym = resMovie.symbols.get(imp.externalCharacterId);
+				}
+			}
+			if (resSym == null) {
+				var unresolved = children.get(placement.depth);
+				if (unresolved != null) {
+					unresolved.dispose();
+					if (children.remove(placement.depth)) childCount--;
+				}
+				continue;
 			}
 
-			var displayIndex = 0;
-			if (masks != null) masks.begin();
-			for (placement in frame.placements) {
-				if (!present.exists(placement.depth)) continue;
-				var resMovie = movie;
-				var resSym = movie == null ? null : movie.symbols.get(placement.characterId);
-				if (resSym == null && movie != null) {
-					var imp = movie.importedSymbols.get(placement.characterId);
-					if (imp != null && imp.library != null && imp.externalCharacterId != null) {
-						resMovie = imp.library;
-						resSym = resMovie.symbols.get(imp.externalCharacterId);
-					}
+			var child = children.get(placement.depth);
+			if (child == null || child.symbol != resSym || child.instanceId != placement.instanceId) {
+				if (child != null) child.dispose();
+				child = createChild(resMovie, resSym, placement.instanceId);
+				if (!children.exists(placement.depth)) childCount++;
+				child.seenFrame = frameSerial;
+				children.set(placement.depth, child);
+				if (child.clip != null) {
+					if (added == null) added = [];
+					added.push(child.clip);
 				}
-				if (resSym == null) {
-					var unresolved = children.get(placement.depth);
-					if (unresolved != null) {
-						unresolved.dispose();
-						children.remove(placement.depth);
-					}
-					continue;
-				}
-
-				var child = children.get(placement.depth);
-				if (child == null || child.symbol != resSym || child.instanceId != placement.instanceId) {
-					if (child != null) child.dispose();
-					child = createChild(resMovie, resSym, placement.instanceId);
-					children.set(placement.depth, child);
-					if (child.clip != null) {
-						if (added == null) added = [];
-						added.push(child.clip);
-					}
-				}
-				if (child.clip != null && placement.instanceName != null)
-					child.clip.placedName = placement.instanceName;
-				if (masks == null && placement.clipDepth != null && placement.clipDepth > placement.depth) {
+			}
+			if (child.clip != null && placement.instanceName != null)
+				child.clip.placedName = placement.instanceName;
+			var isMask = placement.clipDepth != null && placement.clipDepth > placement.depth;
+			if (isMask) {
+				usedMask = true;
+				if (masks == null) {
 					masks = new SwfMaskStack(node, backend);
 					masks.begin(displayIndex);
 				}
-				if (masks != null) masks.add(placement, child.node);
-				else {
-					if (node.getChildAt(displayIndex) != child.node) node.addChildAt(child.node, displayIndex);
-					displayIndex++;
-				}
-				child.node.setLocalMatrix(placement.transform);
-				child.node.alpha = placement.alpha;
-				if (placement.visible != null) child.node.visible = placement.visible;
-				var pFilters = placement.filters;
+			}
+			if (masks != null) masks.add(placement, child.node);
+			else {
+				if (node.getChildAt(displayIndex) != child.node) node.addChildAt(child.node, displayIndex);
+				displayIndex++;
+			}
+			child.node.setLocalMatrix(placement.transform);
+			child.node.alpha = placement.alpha;
+			if (placement.visible != null) child.node.visible = placement.visible;
+			var pFilters = placement.filters;
+			if (child.clip != null) {
+				child.clip.applyTimelineEffects(placement.blendMode, pFilters);
+			} else {
 				var hasPFilters = pFilters != null && pFilters.length > 0;
-				if (child.clip != null) {
-					child.clip.applyTimelineEffects(placement.blendMode, pFilters);
+				if (child.authoredBlend != placement.blendMode) {
+					SwfDisplayEffects.applyBlend(child.node, placement.blendMode);
 					child.authoredBlend = placement.blendMode;
+				}
+				var hadCFilters = child.authoredFilters != null && child.authoredFilters.length > 0;
+				if (!child.filtersInitialized) {
+					if (hasPFilters || pFilters != null)
+						child.node.filters.setSwfFilters(hasPFilters ? pFilters : EMPTY_FILTERS);
 					child.authoredFilters = hasPFilters ? SwfFilterSpecOps.copyList(pFilters) : null;
 					child.filtersInitialized = true;
-				} else {
-					if (child.authoredBlend != placement.blendMode) {
-						SwfDisplayEffects.applyBlend(child.node, placement.blendMode);
-						child.authoredBlend = placement.blendMode;
-					}
-					var hadCFilters = child.authoredFilters != null && child.authoredFilters.length > 0;
-					if (!child.filtersInitialized) {
-						if (hasPFilters || pFilters != null)
-							child.node.filters.setSwfFilters(hasPFilters ? pFilters : EMPTY_FILTERS);
-						child.authoredFilters = hasPFilters ? SwfFilterSpecOps.copyList(pFilters) : null;
-						child.filtersInitialized = true;
-					} else if ((hasPFilters || hadCFilters) && !SwfFilterSpecOps.equalsLists(child.authoredFilters, pFilters)) {
-						child.node.filters.setSwfFilters(hasPFilters ? pFilters : EMPTY_FILTERS);
-						child.authoredFilters = hasPFilters ? SwfFilterSpecOps.copyList(pFilters) : null;
-					}
-				}
-				child.node.filters.setColorTransform(placement.clipDepth != null && placement.clipDepth > placement.depth
-					? null : placement.colorTransform);
-				if (placement.instanceName != null) {
-					if (_named == null) _named = new Map();
-					_named.set(placement.instanceName, child);
+				} else if ((hasPFilters || hadCFilters) && !SwfFilterSpecOps.equalsLists(child.authoredFilters, pFilters)) {
+					child.node.filters.setSwfFilters(hasPFilters ? pFilters : EMPTY_FILTERS);
+					child.authoredFilters = hasPFilters ? SwfFilterSpecOps.copyList(pFilters) : null;
 				}
 			}
-
-			if (masks != null) masks.finish();
-		} catch (e:Dynamic) {
-			present.clear();
-			staleDepths.resize(0);
-			if (scratchPresentPool.length < 32) scratchPresentPool.push(present);
-			if (scratchStalePool.length < 32) scratchStalePool.push(staleDepths);
-			throw e;
+			child.node.filters.setColorTransform(isMask ? null : placement.colorTransform);
+			if (placement.instanceName != null) {
+				if (_named == null) _named = new Map();
+				if (_namedKeys == null) _namedKeys = [];
+				else if (_named.exists(placement.instanceName)) _namedKeys.remove(placement.instanceName);
+				_namedKeys.push(placement.instanceName);
+				_named.set(placement.instanceName, child);
+			}
 		}
-		present.clear();
-		staleDepths.resize(0);
-		if (scratchPresentPool.length < 32) scratchPresentPool.push(present);
-		if (scratchStalePool.length < 32) scratchStalePool.push(staleDepths);
+
+		if (masks != null) {
+			masks.finish();
+			// finish disposed all stale groups. Future unmasked frames can
+			// place directly until another clipDepth range appears.
+			if (!usedMask) masks = null;
+		}
 		return added ?? EMPTY_ADDED;
 	}
 
@@ -776,6 +804,7 @@ class SwfMovieClipInstance {
 		disposed = true;
 		var ch = children;
 		children = EMPTY_DISPOSED_CHILDREN;
+		childCount = 0;
 		for (child in ch) child.dispose();
 		ch.clear();
 		if (ch != EMPTY_DISPOSED_CHILDREN && childrenMapPool.length < 256)
@@ -784,6 +813,7 @@ class SwfMovieClipInstance {
 			_named.clear();
 			_named = null;
 		}
+		_namedKeys = null;
 		if (masks != null) {
 			masks.dispose();
 			masks = null;
@@ -796,6 +826,7 @@ class SwfMovieClipInstance {
 		onSound = null;
 		deferSound = null;
 		if (runtime != null) runtime.onDispose(this);
+		avm2Peer = null;
 		node.dispose();
 	}
 
@@ -820,6 +851,7 @@ private class SwfTimelineChild {
 	public var clip:Null<SwfMovieClipInstance>;
 	public var editText:Null<IDisplayText>;
 	public var instanceId:Int;
+	public var seenFrame:Int;
 	public var authoredBlend:Null<SwfBlendMode>;
 	public var authoredFilters:Null<Array<SwfFilterSpec>>;
 	public var filtersInitialized = false;

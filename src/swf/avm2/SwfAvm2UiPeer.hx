@@ -5,6 +5,7 @@ import display.DisplayPoint;
 import display.IDisplayMeshBackend.MeshBatch;
 import display.IDisplayMeshBackend.MeshVertex;
 import display.IDisplayNode;
+import display.IDisplayNodeTransformSink;
 import display.IDisplayObject;
 import display.IDisplayTile;
 import display.drawable.IImage;
@@ -188,6 +189,8 @@ class SwfAvm2UiContext {
 	public final dirtyGraphics:Array<SwfAvm2UiPeer> = [];
 	public final queries = new SwfAvm2DisplayQueries();
 	public final enterFramePeers:Array<SwfAvm2UiPeer> = [];
+	/** Number of registered pointer listeners and SimpleButtons in this UI context. */
+	public var pointerInterestCount:Int = 0;
 
 	public inline function flushDirtyTransforms():Void {
 		if (dirtyTransforms.length > 0)
@@ -1143,7 +1146,7 @@ class SwfAvm2UiContext {
 
 	function walkPlacedChildDynamicSubtrees(parentClip:SwfMovieClipInstance):Void {
 		for (cClip in parentClip.placedChildClips()) {
-			var cPeer = @:privateAccess runtime.peers.get(cClip);
+			var cPeer = SwfAvm2TimelineHost.fastPeer(runtime, cClip);
 			if (cPeer != null && !cPeer.disposed && cPeer.uiPeer != null) {
 				cPeer.uiPeer.lastEnterFrameSerial = enterFrameSerial;
 				if (cPeer.uiPeer.children.length > 0)
@@ -1172,7 +1175,20 @@ class SwfAvm2UiContext {
 			walkPlacedChildDynamicSubtrees(obj.clip);
 		}
 		if (peer != null && peer.children.length > 0) {
-			var snap = peer.children.copy();
+			// A prefix of inert leaves cannot run script or mutate the list. As soon
+			// as a child can dispatch, snapshot the rest before invoking it. A handler
+			// may remove siblings or add listeners to a previously inert sibling.
+			var children = peer.children;
+			var first = 0;
+			while (first < children.length) {
+				var leaf = children[first];
+				if (leaf != null && !leaf.disposed && leaf.uiPeer != null && leaf.uiPeer.parentObj == obj
+					&& (leaf.clip != null || leaf.uiPeer.children.length != 0 || @:privateAccess leaf.uiPeer._listeners != null))
+					break;
+				first++;
+			}
+			if (first == children.length) return;
+			var snap = first == 0 ? children.copy() : children.slice(first);
 			for (ch in snap) {
 				if (ch != null && !ch.disposed && ch.uiPeer != null && ch.uiPeer.parentObj == obj) {
 					// Dynamically addChild()-ed children are NOT in clip.placedChildClips(), so always tick them!
@@ -1186,6 +1202,11 @@ class SwfAvm2UiContext {
 		if (runtime.playback.paused) return;
 		this.mouseX = mx;
 		this.mouseY = my;
+		if (pointerInterestCount == 0 && queries.activeDragCount == 0) {
+			lastMouseX = mx;
+			lastMouseY = my;
+			return;
+		}
 		queries.move(-1, mx, my);
 		queries.move(0, mx, my);
 		var moved = (mx != lastMouseX || my != lastMouseY);
@@ -1399,6 +1420,14 @@ class SwfAvm2UiContext {
 
 		// 3. Check Bitmap / TextField / Graphics own bounds
 		if (allowSelf && peer != null && obj != stageObj) {
+			if (peer.kind == PK_BITMAP && obj.clip == null && peer.children.length == 0 && @:privateAccess peer.gfxBounds == null) {
+				var data = peer.bitmapDataObj != null ? peer.bitmapDataObj.uiPeer : null;
+				if (data == null || node == null || data.bmdWidth <= 0 || data.bmdHeight <= 0)
+					return null;
+				var point = tryGlobalToLocal(node, sx, sy);
+				return point != null && point.x >= 0 && point.x <= data.bmdWidth && point.y >= 0 && point.y <= data.bmdHeight
+					? obj : null;
+			}
 			var lb = peer.localContentBounds();
 			if (lb != null && !lb.isEmpty() && node != null) {
 				var lp2 = tryGlobalToLocal(node, sx, sy);
@@ -1409,12 +1438,19 @@ class SwfAvm2UiContext {
 		return null;
 	}
 
+	static final pointerLocalScratch = {x: 0.0, y: 0.0};
+
 	static function tryGlobalToLocal(node:IDisplayNode, sx:Float, sy:Float):Null<{x:Float, y:Float}> {
+		var fast:Null<IDisplayNodeTransformSink> = Std.isOfType(node, IDisplayNodeTransformSink) ? cast node : null;
+		if (fast != null)
+			return fast.globalToLocalInto(sx, sy, pointerLocalScratch) ? pointerLocalScratch : null;
 		try {
 			var p = node.globalToLocal(sx, sy);
 			if (p == null || !Math.isFinite(p.x) || !Math.isFinite(p.y))
 				return null;
-			return {x: p.x, y: p.y};
+			pointerLocalScratch.x = p.x;
+			pointerLocalScratch.y = p.y;
+			return pointerLocalScratch;
 		} catch (_:Dynamic) {
 			return null;
 		}
@@ -1586,6 +1622,8 @@ class SwfAvm2UiPeer {
 
 	// Unified EventDispatcher table + 1-entry inline listener list cache
 	var _listeners:Null<Map<String, Array<UiEventListenerEntry>>> = null;
+	var pointerListenerCount:Int = 0;
+	var pointerButtonCounted:Bool = false;
 	var _listenerMutGen:Int = 0;
 	var _cachedEvType:String = "";
 	var _cachedEvList:Null<Array<UiEventListenerEntry>> = null;
@@ -1598,6 +1636,8 @@ class SwfAvm2UiPeer {
 		this.ctx = ctx;
 		this.owner = owner;
 		this.kind = kind;
+		this.pointerButtonCounted = owner != null && owner.clip != null && owner.clip.isSimpleButton;
+		if (ctx != null && pointerButtonCounted) ctx.pointerInterestCount++;
 		if (kind == PK_URL_LOADER) transfer = new SwfAvm2UrlTransfer(this, false);
 		var autoId = (owner != null && owner.runtime != null) ? owner.runtime.nextUiInstId++ : nextAutoInstId++;
 		this.instName = 'instance$autoId';
@@ -1661,6 +1701,8 @@ class SwfAvm2UiPeer {
 		if (newCtx == null || this.ctx == newCtx)
 			return;
 		this.ctx = newCtx;
+		newCtx.pointerInterestCount += pointerListenerCount;
+		if (pointerButtonCounted) newCtx.pointerInterestCount++;
 		if (owner._nativeFnCache != null)
 			owner._nativeFnCache.clear();
 		if (_methodCache != null)
@@ -2151,7 +2193,7 @@ class SwfAvm2UiPeer {
 		}
 		if (obj.clip != null && !@:privateAccess obj.clip.disposed) {
 			for (cClip in obj.clip.placedChildClips()) {
-				var cPeer = @:privateAccess obj.runtime.peers.get(cClip);
+				var cPeer = SwfAvm2TimelineHost.fastPeer(obj.runtime, cClip);
 				if (cPeer != null)
 					dispatchStagePresenceRecursive(cPeer, added);
 			}
@@ -2224,6 +2266,7 @@ class SwfAvm2UiPeer {
 			activeCtx.enterFramePeers.push(this);
 		if (type == "render" && activeCtx != null && isDisplayPeer() && !activeCtx.queries.renderPeers.contains(this))
 			activeCtx.queries.renderPeers.push(this);
+		var pointerEvent = isPointerEvent(type);
 		if (type == "enterFrame" && owner.clip != null) {
 			for (entry in owner.enterFrameListeners)
 				if (entry.listener == listener || entry.listener.equals(listener))
@@ -2250,6 +2293,10 @@ class SwfAvm2UiPeer {
 			pos++;
 		list.insert(pos, {listener: listener, useCapture: useCapture, priority: priority});
 		_listenerMutGen++;
+		if (pointerEvent) {
+			pointerListenerCount++;
+			if (ctx != null) ctx.pointerInterestCount++;
+		}
 		if (type == "addedToStage" || type == "removedFromStage")
 			syncOwnStageListenersFlag();
 	}
@@ -2272,11 +2319,23 @@ class SwfAvm2UiPeer {
 			if (e.useCapture == useCapture && (e.listener == listener || e.listener.equals(listener))) {
 				list.remove(e);
 				_listenerMutGen++;
+				if (isPointerEvent(type)) {
+					pointerListenerCount--;
+					if (ctx != null) ctx.pointerInterestCount--;
+				}
 			}
 		}
 		if (type == "render" && list.length == 0 && ctx != null) ctx.queries.renderPeers.remove(this);
 		if (type == "addedToStage" || type == "removedFromStage")
 			syncOwnStageListenersFlag();
+	}
+
+	static inline function isPointerEvent(type:String):Bool {
+		return switch (type) {
+			case "mouseMove", "mouseDown", "mouseUp", "mouseOver", "mouseOut", "mouseWheel",
+				"rollOver", "rollOut", "click", "touchBegin", "touchMove", "touchEnd", "touchTap": true;
+			default: false;
+		}
 	}
 
 	public function hasDirectListeners(type:String):Bool {
@@ -2602,9 +2661,12 @@ class SwfAvm2UiPeer {
 			var bw = bitmapDataObj.uiPeer.bmdWidth;
 			var bh = bitmapDataObj.uiPeer.bmdHeight;
 			if (bw > 0 && bh > 0) {
-				var b = new Bounds();
-				b.set(0, 0, bw, bh);
-				SwfGeometry.unionInto(res, b);
+				if (res.isEmpty()) res.set(0, 0, bw, bh);
+				else {
+					var b = new Bounds();
+					b.set(0, 0, bw, bh);
+					SwfGeometry.unionInto(res, b);
+				}
 			}
 		}
 		if (kind == PK_TEXT && displayText != null) {
@@ -3153,7 +3215,9 @@ class SwfAvm2UiPeer {
 					return true;
 				case "alpha":
 					if (useFastUiTransform) {
-						uiAlpha = safeNum(value, uiAlpha);
+						// Keep boxed writes consistent with the scalar and arena paths.
+						var opacity = safeNum(value, uiAlpha);
+						uiAlpha = opacity < 0.0 ? 0.0 : (opacity > 1.0 ? 1.0 : opacity);
 						markUiTransformDirty();
 					} else if (node != null) {
 						node.alpha = safeNum(value, node.alpha);
@@ -4766,6 +4830,12 @@ class SwfAvm2UiPeer {
 		if (bitmapDataObj != null && bitmapDataObj.uiPeer != null)
 			bitmapDataObj.uiPeer.bitmapUsers.remove(this);
 		bitmapUsers.resize(0);
+		if (ctx != null) {
+			ctx.pointerInterestCount -= pointerListenerCount;
+			if (pointerButtonCounted) ctx.pointerInterestCount--;
+		}
+		pointerListenerCount = 0;
+		pointerButtonCounted = false;
 		if (_listeners != null)
 			_listeners.clear();
 		_cachedEvList = null;

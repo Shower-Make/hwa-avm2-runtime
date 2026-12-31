@@ -3,9 +3,9 @@
   "url": "https://github.com/Shower-Make/hwa-avm2-runtime",
   "license": "MIT",
   "tags": ["avm2", "swf", "jit", "hashlink", "sljit"],
-  "description": "High-performance AVM2 and SWF runtime with a whole-method SLJIT backend.",
+  "description": "High-performance AVM2 and SWF runtime with whole-method SLJIT, C fast-paths, and deterministic VM rollback.",
   "version": "0.2.0",
-  "releasenote": "Expand WholeJIT lowering, add native ABI compatibility checks, and verify full-VM rollback.",
+  "releasenote": "v0.2.0: Whole-method SLJIT backend expansion, native C Object/Record/Dictionary/Vector/OP_MOD fast-paths, cross-object leaf method inlining, and Windows/POSIX build-and-package tooling.",
   "contributors": ["Shower-Make"],
   "dependencies": {
     "format": "3.8.0"

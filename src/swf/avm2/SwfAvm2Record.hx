@@ -101,7 +101,7 @@ class SwfAvm2Record {
 
 	/** O(1) inline-cache guard ID & lazily allocated cold host/controller metadata. */
 	public final recordIcId:Int;
-	var _meta:Null<Avm2RecColdMeta> = null;
+	@:keep var _meta:Null<Avm2RecColdMeta> = null;
 	inline function ensureMeta():Avm2RecColdMeta {
 		if (_meta == null) _meta = new Avm2RecColdMeta();
 		return _meta;

@@ -159,7 +159,13 @@ enum {
 	ROP_AS_TYPE = 124,
 	ROP_COERCE_TYPE = 125,
 	ROP_CALL_DYN = 126,
-	ROP_RET_V = 127
+	ROP_RET_V = 127,
+	ROP_MOD_I = 128,
+	ROP_LATE_GET_IF = 129,
+	ROP_LATE_GET_II = 130,
+	ROP_LATE_SET_IF = 131,
+	ROP_LATE_SET_II = 132,
+	ROP_CHECK_NONNULL_P = 133
 };
 
 enum {
@@ -350,6 +356,9 @@ typedef struct Avm2SljitMethodMeta {
 	int32_t numIntRegs;
 	int32_t numFloatRegs;
 	int32_t numPtrRegs;
+	int32_t numLocalIntRegs;
+	int32_t numLocalFloatRegs;
+	int32_t numLocalPtrRegs;
 	int32_t methodNameId;
 	int32_t writesAnySlot;
 	int32_t paramCount;
@@ -429,6 +438,16 @@ static double SLJIT_FUNC helper_math_binary(sljit_sw code, double x, double y) {
 }
 
 static double SLJIT_FUNC helper_fmod(double x, double y) {
+	int32_t iy = (int32_t)y;
+	if (iy != 0 && (double)iy == y) {
+		int32_t ix = (int32_t)x;
+		if ((double)ix == x && !(ix == (-2147483647 - 1) && iy == -1)) {
+			if (ix == 0) return x;
+			int32_t rem = ix % iy;
+			if (rem == 0 && ix < 0) return -0.0;
+			return (double)rem;
+		}
+	}
 	return fmod(x, y);
 }
 
@@ -519,8 +538,8 @@ static sljit_sw SLJIT_FUNC helper_call_self(Avm2SljitCtx *ctx, sljit_sw packedId
 			nextRi[pI++] = ctx->ri[srcReg];
 		}
 	}
-	for (int z = pI; z < callee->numIntRegs; z++) nextRi[z] = 0;
-	for (int z = pF; z < callee->numFloatRegs; z++) nextRf[z] = 0.0;
+	for (int z = pI; z < callee->numLocalIntRegs; z++) nextRi[z] = 0;
+	for (int z = pF; z < callee->numLocalFloatRegs; z++) nextRf[z] = 0.0;
 	for (int z = pP; z < callee->numPtrRegs; z++) nextRp[z] = NULL;
 
 	int32_t *savedRi = ctx->ri;
@@ -528,7 +547,7 @@ static sljit_sw SLJIT_FUNC helper_call_self(Avm2SljitCtx *ctx, sljit_sw packedId
 	void   **savedRp = ctx->rp;
 	ctx->ri = nextRi;
 	ctx->rf = nextRf;
-	ctx->rp = nextRp;
+	if (callee->numPtrRegs > 0) ctx->rp = nextRp;
 	*depthPtr = nextDepth;
 
 	sljit_sw subTrap = callee->fn(ctx);
@@ -536,7 +555,7 @@ static sljit_sw SLJIT_FUNC helper_call_self(Avm2SljitCtx *ctx, sljit_sw packedId
 	*depthPtr = nextDepth - 1;
 	ctx->ri = savedRi;
 	ctx->rf = savedRf;
-	ctx->rp = savedRp;
+	if (callee->numPtrRegs > 0) ctx->rp = savedRp;
 
 	if (subTrap != 0 || *trapPtr != 0) {
 		if (*trapPtr == 0) *trapPtr = (int32_t)subTrap;
@@ -549,7 +568,7 @@ static sljit_sw SLJIT_FUNC helper_call_self(Avm2SljitCtx *ctx, sljit_sw packedId
 		} else if (callee->retKind == 12) {
 			savedRp[dstReg] = ctx->retObj;
 		} else if (callee->retKind != 1) {
-			savedRi[dstReg] = (int32_t)(*(double*)(ctx->vmState + 16));
+			savedRi[dstReg] = *(int32_t*)(ctx->vmState + 36);
 		}
 	}
 	return 0;
@@ -857,8 +876,8 @@ static sljit_sw SLJIT_FUNC helper_call_obj(Avm2SljitCtx *ctx, void *targetObj, s
 			nextRi[pI++] = ctx->ri[srcReg];
 		}
 	}
-	for (int z = pI; z < callee->numIntRegs; z++) nextRi[z] = 0;
-	for (int z = pF; z < callee->numFloatRegs; z++) nextRf[z] = 0.0;
+	for (int z = pI; z < callee->numLocalIntRegs; z++) nextRi[z] = 0;
+	for (int z = pF; z < callee->numLocalFloatRegs; z++) nextRf[z] = 0.0;
 	for (int z = pP; z < callee->numPtrRegs; z++) nextRp[z] = NULL;
 
 	int32_t *savedRi = ctx->ri;
@@ -872,11 +891,13 @@ static sljit_sw SLJIT_FUNC helper_call_obj(Avm2SljitCtx *ctx, void *targetObj, s
 
 	ctx->ri = nextRi;
 	ctx->rf = nextRf;
-	ctx->rp = nextRp;
+	if (callee->numPtrRegs > 0) {
+		ctx->rp = nextRp;
+		ctx->slotObjs = tHdr->slotObjs;
+	}
 	ctx->thisObj  = targetObj;
 	ctx->slotTags = tHdr->slotTags;
 	ctx->slotNums = tHdr->slotNums;
-	ctx->slotObjs = tHdr->slotObjs;
 	ctx->bundle   = tBundle;
 	*depthPtr     = nextDepth;
 
@@ -887,11 +908,13 @@ static sljit_sw SLJIT_FUNC helper_call_obj(Avm2SljitCtx *ctx, void *targetObj, s
 	*depthPtr     = nextDepth - 1;
 	ctx->ri       = savedRi;
 	ctx->rf       = savedRf;
-	ctx->rp       = savedRp;
+	if (callee->numPtrRegs > 0) {
+		ctx->rp       = savedRp;
+		ctx->slotObjs = savedObjs;
+	}
 	ctx->thisObj  = savedThis;
 	ctx->slotTags = savedTags;
 	ctx->slotNums = savedNums;
-	ctx->slotObjs = savedObjs;
 	ctx->bundle   = savedBundle;
 
 	if (subTrap != 0 || *trapPtr != 0) {
@@ -905,7 +928,7 @@ static sljit_sw SLJIT_FUNC helper_call_obj(Avm2SljitCtx *ctx, void *targetObj, s
 		} else if (callee->retKind == 12) {
 			savedRp[dstReg] = ctx->retObj;
 		} else if (callee->retKind != 1) {
-			savedRi[dstReg] = (int32_t)(*(double*)(ctx->vmState + 16));
+			savedRi[dstReg] = *(int32_t*)(ctx->vmState + 36);
 		}
 	}
 	return 0;
@@ -952,7 +975,7 @@ static sljit_sw SLJIT_FUNC helper_call_obj(Avm2SljitCtx *ctx, void *targetObj, s
 #define MAX_PIN_SAVED_I (SLJIT_NUMBER_OF_SAVED_REGISTERS - 3)
 #define MAX_PIN_SCRATCH_I (((SLJIT_NUMBER_OF_REGISTERS - SLJIT_NUMBER_OF_SAVED_REGISTERS) >= 6) ? 3 : 2)
 #define MAX_PIN_I (MAX_PIN_SAVED_I + MAX_PIN_SCRATCH_I)
-#define MAX_PIN_F 11
+#define MAX_PIN_F ((SLJIT_NUMBER_OF_FLOAT_REGISTERS >= 15) ? 13 : ((SLJIT_NUMBER_OF_FLOAT_REGISTERS > 4) ? (SLJIT_NUMBER_OF_FLOAT_REGISTERS - 2) : 2))
 
 typedef struct PinMap {
 	int numPinSavedI;
@@ -961,7 +984,12 @@ typedef struct PinMap {
 	int pinVRegI[16];
 	int pinHwI[16];
 	int numPinF;
-	int pinVRegF[MAX_PIN_F]; /* virtual float reg -> hardware SLJIT_FR(2..12) */
+	int pinVRegF[16]; /* virtual float reg -> hardware SLJIT_FR(2..2+MAX_PIN_F-1) */
+	const double *floatConsts;
+	int floatConstCount;
+	int origNF;
+	int totalNF;
+	const int *constPinIdxF;
 } PinMap;
 
 static int find_pin_i(const PinMap *pm, int vreg) {
@@ -998,12 +1026,17 @@ static void store_vi(struct sljit_compiler *C, const PinMap *pm, int vreg, int s
 	}
 }
 
-/* Load rf pointer into R3 when needed to access unpinned float virtual registers */
+/* Load rf pointer into R2 when needed to access unpinned float virtual registers */
 static void load_vf(struct sljit_compiler *C, const PinMap *pm, int dstF, int vreg) {
 	int hw = find_pin_f(pm, vreg);
 	if (hw >= 0) {
 		if (hw != dstF)
 			sljit_emit_fop1(C, SLJIT_MOV_F64, dstF, 0, hw, 0);
+	} else if (pm->constPinIdxF != NULL && vreg >= pm->origNF && vreg < pm->totalNF
+		&& pm->constPinIdxF[vreg] >= 0 && pm->constPinIdxF[vreg] < pm->floatConstCount) {
+		const double *cfp = &pm->floatConsts[pm->constPinIdxF[vreg]];
+		sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)cfp);
+		sljit_emit_fop1(C, SLJIT_MOV_F64, dstF, 0, SLJIT_MEM1(SLJIT_R2), 0);
 	} else {
 		sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RF);
 		sljit_emit_fop1(C, SLJIT_MOV_F64, dstF, 0, SLJIT_MEM1(SLJIT_R2), (sljit_sw)vreg * 8);
@@ -1031,15 +1064,27 @@ static void store_vp(struct sljit_compiler *C, int vreg, int srcHw) {
 	sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_R2), (sljit_sw)vreg * (sljit_sw)sizeof(void*), srcHw, 0);
 }
 
-/* Spill caller-saved pinned registers (FR2..FR12 and R3..R5) before a C helper call */
+/* Spill caller-saved pinned registers (FR2..FR14 and R3..R5) before a C helper call */
 static void spill_pinned_floats(struct sljit_compiler *C, const PinMap *pm) {
 	for (int i = pm->numPinSavedI; i < pm->numPinI; i++) {
 		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_S2), (sljit_sw)pm->pinVRegI[i] * 4, pm->pinHwI[i], 0);
 	}
 	if (pm->numPinF == 0) return;
+	int needRf = 0;
+	for (int i = 0; i < pm->numPinF; i++) {
+		int vf = pm->pinVRegF[i];
+		if (!(pm->constPinIdxF != NULL && vf >= 0 && vf < pm->totalNF && pm->constPinIdxF[vf] >= 0)) {
+			needRf = 1;
+			break;
+		}
+	}
+	if (!needRf) return;
 	sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RF);
 	for (int i = 0; i < pm->numPinF; i++) {
-		sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R2), (sljit_sw)pm->pinVRegF[i] * 8, SLJIT_FR(2 + i), 0);
+		int vf = pm->pinVRegF[i];
+		if (pm->constPinIdxF != NULL && vf >= 0 && vf < pm->totalNF && pm->constPinIdxF[vf] >= 0)
+			continue;
+		sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R2), (sljit_sw)vf * 8, SLJIT_FR(2 + i), 0);
 	}
 }
 
@@ -1266,7 +1311,7 @@ static SljitMethodFn compile_reg_method(
 		} else if (op == ROP_JCC_I || op == ROP_JCC_F || op == ROP_JCC_P) {
 			int t = bc & 0x00FFFFFF;
 			if (t >= 0 && t <= opCount) isTarget[t] = 1;
-		} else if (op == ROP_CALL_SELF || op == ROP_CALL_OBJ || op == ROP_CALL_CLOSURE || op >= ROP_CONST_VAL) {
+		} else if (op == ROP_CALL_SELF || op == ROP_CALL_OBJ || op == ROP_CALL_CLOSURE || (op >= ROP_CONST_VAL && op <= ROP_RET_V) || (op >= ROP_LATE_GET_IF && op <= ROP_LATE_SET_II)) {
 			hasCallOp = 1;
 		}
 	}
@@ -1318,6 +1363,8 @@ static SljitMethodFn compile_reg_method(
 							PRE_USE_V((a >> 16) & 0xFFFF); PRE_USE_V(a & 0xFFFF); break;
 						case ROP_LATE_SET_V:
 							PRE_USE_V(dst); PRE_USE_V((a >> 16) & 0xFFFF); PRE_USE_V(a & 0xFFFF); break;
+						case ROP_LATE_GET_IF: case ROP_LATE_GET_II: case ROP_LATE_SET_IF: case ROP_LATE_SET_II:
+							PRE_USE_V((a >> 16) & 0xFFFF); break;
 						default:
 							break;
 					}
@@ -1390,7 +1437,7 @@ static SljitMethodFn compile_reg_method(
 						break;
 					case ROP_CONST_F: case ROP_U2F: case ROP_GET_SLOT_F: case ROP_GET_OBJ_SLOT_F:
 					case ROP_MOPS_LF32: case ROP_MOPS_LF64: case ROP_VEC_GET_F:
-					case ROP_UNBOX_F: case ROP_UNBOX_U: case ROP_PROP_GET_F:
+					case ROP_UNBOX_F: case ROP_UNBOX_U: case ROP_PROP_GET_F: case ROP_LATE_GET_IF:
 						MARK_BAD_F(dst);
 						if (dst >= 0 && dst < nF) bbDefF[dst] = 0;
 						break;
@@ -1418,7 +1465,7 @@ static SljitMethodFn compile_reg_method(
 					case ROP_BOX_F: case ROP_FRAME_CONST:
 						MARK_BAD_F(a);
 						break;
-					case ROP_RET_F: case ROP_PROP_SET_F:
+					case ROP_RET_F: case ROP_PROP_SET_F: case ROP_LATE_SET_IF:
 						MARK_BAD_F(dst);
 						break;
 					case ROP_HOST_OP_F:
@@ -1494,14 +1541,160 @@ static SljitMethodFn compile_reg_method(
 		free(badF); free(hasDefF); free(bbDefF);
 	}
 
+
+	/* Pass A1b: Scalar Branch-Join ValReg Unboxing (`&&`, `||`, and typed `int`/`Number` `?:` ternaries).
+	 * Any ephemeral `ValReg` (`v >= meta->numLocalValRegs`) whose ONLY defs are `ROP_BOX_I(bc=BOOL)` and
+	 * ONLY uses are `ROP_UNBOX_B` (or `ROP_BOX_I(INT)` -> `ROP_UNBOX_I`, or `ROP_BOX_F` -> `ROP_UNBOX_F`)
+	 * is lowered directly into a pure scalar `IReg` / `FReg` (`ROP_MOV_I` / `ROP_MOV_F`)! */
+	if (meta->isWholeMethod && nV > meta->numLocalValRegs && opCount > 0 && nI + 64 < 4096 && nF + 64 < 4096) {
+		/* kind: 0=unused, 1=bool, 2=int, 3=float, -1=ineligible */
+		int *sjKind = (int*)calloc((size_t)nV, sizeof(int));
+		if (sjKind) {
+			for (int v = 0; v < meta->numLocalValRegs && v < nV; v++) sjKind[v] = -1;
+			for (int cs = 0; cs < meta->numCallSites; cs++) {
+				int off = meta->callSiteOffsets[cs];
+				int cnt = meta->callSiteCounts[cs];
+				for (int k = 0; k < cnt; k++) {
+					int32_t enc = meta->callArgsFlat[off + k];
+					int ak = (enc >> 16) & 0xFF;
+					if (ak == 13 || ak == 0) {
+						int vr = enc & 0xFFFF;
+						if (vr >= 0 && vr < nV) sjKind[vr] = -1;
+					}
+				}
+			}
+			#define SJ_MERGE(vr, k) do { int _v = (vr); if (_v >= 0 && _v < nV && sjKind[_v] != -1) { if (sjKind[_v] == 0) sjKind[_v] = (k); else if (sjKind[_v] != (k)) sjKind[_v] = -1; } } while (0)
+			#define SJ_BAD(vr) do { int _v = (vr); if (_v >= 0 && _v < nV) sjKind[_v] = -1; } while (0)
+			for (int pc = 0; pc < opCount; pc++) {
+				int op  = mCode[pc * 4 + 0];
+				int dst = mCode[pc * 4 + 1];
+				int a   = mCode[pc * 4 + 2];
+				int bc  = mCode[pc * 4 + 3];
+				switch (op) {
+					case ROP_BOX_I:
+						SJ_MERGE(dst, (bc == AVM2_TAG_BOOL) ? 1 : ((bc == 0 || bc == AVM2_TAG_INT) ? 2 : -1));
+						break;
+					case ROP_BOX_F:
+						SJ_MERGE(dst, 3);
+						break;
+					case ROP_UNBOX_B:
+						SJ_MERGE(a, 1);
+						break;
+					case ROP_UNBOX_I:
+						SJ_MERGE(a, 2);
+						break;
+					case ROP_UNBOX_F:
+						SJ_MERGE(a, 3);
+						break;
+					case ROP_CONST_VAL: case ROP_BOX_O: case ROP_GET_SLOT_V:
+					case ROP_LEX_GET_V: case ROP_NEW_REC: case ROP_NEW_ARR:
+						SJ_BAD(dst);
+						break;
+					case ROP_MOV_V: case ROP_COERCE_O: case ROP_AS_TYPE: case ROP_COERCE_TYPE:
+						SJ_BAD(dst); SJ_BAD(a);
+						break;
+					case ROP_UNBOX_U: case ROP_UNBOX_O: case ROP_COERCE_S:
+					case ROP_CONVERT_S: case ROP_SET_SLOT_V: case ROP_TYPEOF_S: case ROP_IS_TYPE:
+						SJ_BAD(a);
+						break;
+					case ROP_RET_V:
+						SJ_BAD(dst);
+						break;
+					case ROP_PROP_GET_V: case ROP_PROP_GET_F: case ROP_PROP_GET_I:
+						if (op == ROP_PROP_GET_V) SJ_BAD(dst);
+						if (((a >> 16) & 3) == 1) SJ_BAD(a & 0xFFFF);
+						break;
+					case ROP_PROP_SET_V: case ROP_PROP_SET_F: case ROP_PROP_SET_I:
+						if (op == ROP_PROP_SET_V) SJ_BAD(dst);
+						if (((a >> 16) & 3) == 1) SJ_BAD(a & 0xFFFF);
+						break;
+					case ROP_CALL_DYN:
+						if (dst >= 0) SJ_BAD(dst);
+						if (((a >> 16) & 3) == 1) SJ_BAD(a & 0xFFFF);
+						break;
+					case ROP_DYN_ADD:
+						SJ_BAD(dst); SJ_BAD(a); SJ_BAD(bc & 0x3FF);
+						break;
+					case ROP_DYN_EQ: case ROP_DYN_CMP:
+						SJ_BAD(a); SJ_BAD(bc & 0x3FF);
+						break;
+					case ROP_LATE_GET_V:
+						SJ_BAD(dst); SJ_BAD((a >> 16) & 0xFFFF); SJ_BAD(a & 0xFFFF);
+						break;
+					case ROP_LATE_SET_V:
+						SJ_BAD(dst); SJ_BAD((a >> 16) & 0xFFFF); SJ_BAD(a & 0xFFFF);
+						break;
+					case ROP_LATE_GET_IF: case ROP_LATE_GET_II: case ROP_LATE_SET_IF: case ROP_LATE_SET_II:
+						SJ_BAD((a >> 16) & 0xFFFF);
+						break;
+					default:
+						break;
+				}
+			}
+			#undef SJ_MERGE
+			#undef SJ_BAD
+			int *sjReg = (int*)malloc((size_t)nV * sizeof(int));
+			if (sjReg) {
+				int anySj = 0;
+				for (int v = 0; v < nV; v++) {
+					if ((sjKind[v] == 1 || sjKind[v] == 2) && nI < 4090) {
+						sjReg[v] = nI++;
+						anySj = 1;
+					} else if (sjKind[v] == 3 && nF < 4090) {
+						sjReg[v] = nF++;
+						anySj = 1;
+					} else {
+						sjReg[v] = -1;
+					}
+				}
+				if (anySj) {
+					meta->numIntRegs = nI;
+					meta->numFloatRegs = nF;
+					for (int pc = 0; pc < opCount; pc++) {
+						int op  = mCode[pc * 4 + 0];
+						int dst = mCode[pc * 4 + 1];
+						int a   = mCode[pc * 4 + 2];
+						if (op == ROP_BOX_I && dst >= 0 && dst < nV && sjReg[dst] >= 0) {
+							if (sjKind[dst] == 1) {
+								/* Normalize source int to 0/1 bool if needed? Wait: in AS3 BOX_I(bc=BOOL) only ever receives a WKBool (already 0 or 1)! */
+								mCode[pc * 4 + 0] = ROP_MOV_I;
+								mCode[pc * 4 + 1] = sjReg[dst];
+								mCode[pc * 4 + 3] = 0;
+							} else {
+								mCode[pc * 4 + 0] = ROP_MOV_I;
+								mCode[pc * 4 + 1] = sjReg[dst];
+								mCode[pc * 4 + 3] = 0;
+							}
+						} else if (op == ROP_BOX_F && dst >= 0 && dst < nV && sjReg[dst] >= 0) {
+							mCode[pc * 4 + 0] = ROP_MOV_F;
+							mCode[pc * 4 + 1] = sjReg[dst];
+							mCode[pc * 4 + 3] = 0;
+						} else if ((op == ROP_UNBOX_B || op == ROP_UNBOX_I) && a >= 0 && a < nV && sjReg[a] >= 0) {
+							mCode[pc * 4 + 0] = ROP_MOV_I;
+							mCode[pc * 4 + 2] = sjReg[a];
+							mCode[pc * 4 + 3] = 0;
+						} else if (op == ROP_UNBOX_F && a >= 0 && a < nV && sjReg[a] >= 0) {
+							mCode[pc * 4 + 0] = ROP_MOV_F;
+							mCode[pc * 4 + 2] = sjReg[a];
+							mCode[pc * 4 + 3] = 0;
+						}
+					}
+				}
+				free(sjReg);
+			}
+			free(sjKind);
+		}
+	}
+
 	/* Pass A2: Intra-Basic-Block Copy Propagation & Conservative Global Dead-Copy Elimination
 	 * for integer registers (ROP_MOV_I) and ephemeral whole-method value temporaries (ROP_MOV_V / redundant ROP_COERCE_O). */
 	if (nI > 0 && opCount > 0) {
 		int *aliasI = (int*)malloc((size_t)nI * sizeof(int));
-		if (aliasI) {
-			#define RESET_ALIAS_I() do { for (int _k = 0; _k < nI; _k++) aliasI[_k] = _k; } while (0)
+		int *bbConstI = (int*)malloc((size_t)nI * sizeof(int));
+		if (aliasI && bbConstI) {
+			#define RESET_ALIAS_I() do { for (int _k = 0; _k < nI; _k++) { aliasI[_k] = _k; bbConstI[_k] = -1; } } while (0)
 			#define SUB_I(r) (((r) >= 0 && (r) < nI) ? aliasI[(r)] : (r))
-			#define KILL_I(w) do { int _w = (w); if (_w >= 0 && _w < nI) { aliasI[_w] = _w; for (int _k = 0; _k < nI; _k++) if (aliasI[_k] == _w) aliasI[_k] = _k; } } while (0)
+			#define KILL_I(w) do { int _w = (w); if (_w >= 0 && _w < nI) { aliasI[_w] = _w; bbConstI[_w] = -1; for (int _k = 0; _k < nI; _k++) if (aliasI[_k] == _w) aliasI[_k] = _k; } } while (0)
 			RESET_ALIAS_I();
 			for (int pc = 0; pc < opCount; pc++) {
 				if (pc == 0 || isTarget[pc]) RESET_ALIAS_I();
@@ -1518,7 +1711,7 @@ static SljitMethodFn compile_reg_method(
 					case ROP_GET_SLOT_F: case ROP_SET_SLOT_F: case ROP_GET_OBJ_SLOT_F: case ROP_SET_OBJ_SLOT_F:
 					case ROP_CONST_NULL: case ROP_MOV_P: case ROP_THIS_P: case ROP_CONST_OBJ:
 					case ROP_GET_SLOT_O: case ROP_SET_SLOT_O: case ROP_GET_OBJ_SLOT_O: case ROP_SET_OBJ_SLOT_O:
-					case ROP_JCC_P: case ROP_RET_VOID: case ROP_RET_F: case ROP_RET_O: case ROP_RET_V:
+					case ROP_JCC_P: case ROP_RET_VOID: case ROP_RET_F: case ROP_RET_O: case ROP_RET_V: case ROP_CHECK_NONNULL_P:
 					case ROP_CONST_VAL: case ROP_MOV_V: case ROP_BOX_F: case ROP_BOX_O: case ROP_COERCE_O:
 					case ROP_UNBOX_F: case ROP_UNBOX_U: case ROP_UNBOX_O: case ROP_COERCE_S: case ROP_CONVERT_S:
 					case ROP_GET_SLOT_V: case ROP_SET_SLOT_V: case ROP_PROP_GET_V: case ROP_PROP_GET_F:
@@ -1530,13 +1723,20 @@ static SljitMethodFn compile_reg_method(
 						mCode[pc * 4 + 2] = src;
 						if (dst == src) {
 							mCode[pc * 4 + 0] = ROP_NOP;
+						} else if (src >= 0 && src < nI && bbConstI[src] >= 0) {
+							int cIdx = bbConstI[src];
+							KILL_I(dst);
+							mCode[pc * 4 + 0] = ROP_CONST_I;
+							mCode[pc * 4 + 2] = cIdx;
+							mCode[pc * 4 + 3] = 0;
+							if (dst >= 0 && dst < nI) bbConstI[dst] = cIdx;
 						} else {
 							KILL_I(dst);
 							if (dst >= 0 && dst < nI && src >= 0 && src < nI) aliasI[dst] = src;
 						}
 						break;
 					}
-					case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I:
+					case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I: case ROP_MOD_I:
 					case ROP_AND_I: case ROP_OR_I: case ROP_XOR_I:
 					case ROP_SHL_I: case ROP_SHR_I: case ROP_USHR_I:
 						mCode[pc * 4 + 2] = SUB_I(a);
@@ -1577,11 +1777,26 @@ static SljitMethodFn compile_reg_method(
 					case ROP_MOPS_SF32: case ROP_MOPS_SF64: case ROP_VEC_SET_F:
 						mCode[pc * 4 + 1] = SUB_I(dst);
 						break;
-					case ROP_CONST_I: case ROP_INCR_I: case ROP_DECR_I: case ROP_F2I:
+					case ROP_CONST_I:
+						KILL_I(dst);
+						if (dst >= 0 && dst < nI) bbConstI[dst] = a;
+						break;
+					case ROP_INCR_I: case ROP_DECR_I: case ROP_F2I:
 					case ROP_CMP_F: case ROP_CMP_P: case ROP_GET_SLOT_I: case ROP_GET_OBJ_SLOT_I:
 					case ROP_VEC_LEN: case ROP_UNBOX_I: case ROP_UNBOX_B: case ROP_PROP_GET_I:
 					case ROP_DYN_EQ: case ROP_DYN_CMP: case ROP_STR_EQ: case ROP_IS_TYPE:
 						KILL_I(dst);
+						break;
+					case ROP_LATE_GET_IF: case ROP_LATE_SET_IF:
+						mCode[pc * 4 + 2] = (a & ~0xFFFF) | (SUB_I(a & 0xFFFF) & 0xFFFF);
+						break;
+					case ROP_LATE_GET_II:
+						mCode[pc * 4 + 2] = (a & ~0xFFFF) | (SUB_I(a & 0xFFFF) & 0xFFFF);
+						KILL_I(dst);
+						break;
+					case ROP_LATE_SET_II:
+						mCode[pc * 4 + 1] = SUB_I(dst);
+						mCode[pc * 4 + 2] = (a & ~0xFFFF) | (SUB_I(a & 0xFFFF) & 0xFFFF);
 						break;
 					default:
 						RESET_ALIAS_I();
@@ -1591,8 +1806,9 @@ static SljitMethodFn compile_reg_method(
 			#undef RESET_ALIAS_I
 			#undef SUB_I
 			#undef KILL_I
-			free(aliasI);
 		}
+		free(aliasI);
+		free(bbConstI);
 		/* Conservative global dead ROP_MOV_I elimination (2 passes) */
 		int *readI = (int*)malloc((size_t)nI * sizeof(int));
 		if (readI) {
@@ -1603,10 +1819,14 @@ static SljitMethodFn compile_reg_method(
 					int cnt = meta->callSiteCounts[cs];
 					for (int k = 0; k < cnt; k++) {
 						int32_t enc = meta->callArgsFlat[off + k];
-						int ak = (enc >> 16) & 0xFF;
-						if (ak == 2 || ak == 4) {
-							int ir = enc & 0xFFFF;
-							if (ir >= 0 && ir < nI) readI[ir]++;
+						if (meta->isWholeMethod) {
+							int ak = (enc >> 16) & 0xFF;
+							if (ak == 2 || ak == 4) {
+								int ir = enc & 0xFFFF;
+								if (ir >= 0 && ir < nI) readI[ir]++;
+							}
+						} else if (enc >= 0 && enc < nI) {
+							readI[enc]++;
 						}
 					}
 				}
@@ -1624,7 +1844,7 @@ static SljitMethodFn compile_reg_method(
 						case ROP_MATH_UNARY_F: case ROP_MATH_BINARY_F: case ROP_CMP_F: case ROP_JCC_F:
 						case ROP_F2I: case ROP_GET_SLOT_I: case ROP_GET_SLOT_F: case ROP_SET_SLOT_F:
 						case ROP_GET_OBJ_SLOT_I: case ROP_GET_OBJ_SLOT_F: case ROP_SET_OBJ_SLOT_F:
-						case ROP_VEC_LEN: case ROP_RET_VOID: case ROP_RET_F: case ROP_RET_O: case ROP_RET_V:
+						case ROP_VEC_LEN: case ROP_RET_VOID: case ROP_RET_F: case ROP_RET_O: case ROP_RET_V: case ROP_CHECK_NONNULL_P:
 						case ROP_CONST_NULL: case ROP_MOV_P: case ROP_THIS_P: case ROP_CONST_OBJ:
 						case ROP_GET_SLOT_O: case ROP_SET_SLOT_O: case ROP_GET_OBJ_SLOT_O: case ROP_SET_OBJ_SLOT_O:
 						case ROP_CMP_P: case ROP_JCC_P: case ROP_CALL_SELF: case ROP_CALL_OBJ: case ROP_CALL_CLOSURE:
@@ -1645,7 +1865,7 @@ static SljitMethodFn compile_reg_method(
 						case ROP_MOPS_LF32: case ROP_MOPS_LF64:
 						case ROP_VEC_GET_I: case ROP_VEC_GET_F: case ROP_ARR_GET_I:
 							USE_I(a); break;
-						case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I:
+						case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I: case ROP_MOD_I:
 						case ROP_AND_I: case ROP_OR_I: case ROP_XOR_I:
 						case ROP_SHL_I: case ROP_SHR_I: case ROP_USHR_I:
 							USE_I(a); USE_I(bc); break;
@@ -1658,6 +1878,10 @@ static SljitMethodFn compile_reg_method(
 						case ROP_RET_I: case ROP_PROP_SET_I:
 						case ROP_MOPS_SF32: case ROP_MOPS_SF64: case ROP_VEC_SET_F:
 							USE_I(dst); break;
+						case ROP_LATE_GET_IF: case ROP_LATE_GET_II: case ROP_LATE_SET_IF:
+							USE_I(a & 0xFFFF); break;
+						case ROP_LATE_SET_II:
+							USE_I(dst); USE_I(a & 0xFFFF); break;
 						default:
 							USE_I(dst); USE_I(a); USE_I(bc & 0x00FFFFFF); break;
 					}
@@ -1675,6 +1899,203 @@ static SljitMethodFn compile_reg_method(
 				if (!anyDead) break;
 			}
 			free(readI);
+		}
+	}
+
+
+	/* Pass A2a: SSA Float Constant Splitting for Multi-Def Float Registers
+	 * Splits ROP_CONST_F on multi-assigned float registers into dedicated read-only constant vregs
+	 * (origNF .. nF-1), enabling Pass A2b copy propagation + prologue XMM pinning / direct mem operands! */
+	int origNF = nF;
+	int splitConstVRegF[64];
+	for (int ci = 0; ci < 64; ci++) splitConstVRegF[ci] = -1;
+	if (floatConstCount > 0 && floatConstCount <= 64 && opCount > 0 && nF + floatConstCount < 4096) {
+		int *defCntF = nF > 0 ? (int*)calloc((size_t)nF, sizeof(int)) : NULL;
+		if (defCntF || nF == 0) {
+			int fpCur0 = 0;
+			for (int p = 0; p < meta->paramCount; p++) {
+				if (meta->paramKinds[p] == 3 && fpCur0 < nF) defCntF[fpCur0++] = 2;
+			}
+			for (int pc = 0; pc < opCount; pc++) {
+				int op = mCode[pc * 4 + 0];
+				int dst = mCode[pc * 4 + 1];
+				switch (op) {
+					case ROP_CONST_F: case ROP_MOV_F: case ROP_NEG_F: case ROP_MATH_ABS_F: case ROP_MATH_UNARY_F:
+					case ROP_ADD_F: case ROP_SUB_F: case ROP_MUL_F: case ROP_DIV_F: case ROP_MOD_F:
+					case ROP_MATH_MIN_F: case ROP_MATH_MAX_F: case ROP_MATH_BINARY_F:
+					case ROP_I2F: case ROP_U2F: case ROP_GET_SLOT_F: case ROP_GET_OBJ_SLOT_F:
+					case ROP_MOPS_LF32: case ROP_MOPS_LF64: case ROP_VEC_GET_F:
+					case ROP_UNBOX_F: case ROP_UNBOX_U: case ROP_PROP_GET_F: case ROP_LATE_GET_IF:
+					case ROP_HOST_OP_F:
+						if (defCntF && dst >= 0 && dst < origNF) defCntF[dst]++;
+						break;
+					default:
+						break;
+				}
+			}
+			int anySplitF = 0;
+			for (int pc = 0; pc < opCount; pc++) {
+				if (mCode[pc * 4 + 0] == ROP_CONST_F) {
+					int dst = mCode[pc * 4 + 1];
+					int cIdx = mCode[pc * 4 + 2];
+					if (dst >= 0 && dst < origNF && cIdx >= 0 && cIdx < floatConstCount && defCntF && defCntF[dst] > 1) {
+						int cvr = splitConstVRegF[cIdx];
+						if (cvr < 0) {
+							cvr = nF++;
+							splitConstVRegF[cIdx] = cvr;
+							anySplitF = 1;
+						}
+						mCode[pc * 4 + 0] = ROP_MOV_F;
+						mCode[pc * 4 + 2] = cvr;
+						mCode[pc * 4 + 3] = 0;
+					}
+				}
+			}
+			if (anySplitF) meta->numFloatRegs = nF;
+			free(defCntF);
+		}
+	}
+
+	/* Pass A2b: Intra-Basic-Block Float Copy Propagation & Global Dead ROP_MOV_F Elimination */
+	if (nF > 0 && opCount > 0) {
+		int *aliasF = (int*)malloc((size_t)nF * sizeof(int));
+		if (aliasF) {
+			#define RESET_ALIAS_F() do { for (int _k = 0; _k < nF; _k++) aliasF[_k] = _k; } while (0)
+			#define SUB_F(r) (((r) >= 0 && (r) < nF) ? aliasF[(r)] : (r))
+			#define KILL_F(w) do { int _w = (w); if (_w >= 0 && _w < nF) { aliasF[_w] = _w; for (int _k = 0; _k < nF; _k++) if (aliasF[_k] == _w) aliasF[_k] = _k; } } while (0)
+			RESET_ALIAS_F();
+			for (int pc = 0; pc < opCount; pc++) {
+				if (pc == 0 || isTarget[pc]) RESET_ALIAS_F();
+				int op  = mCode[pc * 4 + 0];
+				int dst = mCode[pc * 4 + 1];
+				int a   = mCode[pc * 4 + 2];
+				int bc  = mCode[pc * 4 + 3];
+				switch (op) {
+					case ROP_MOV_F: {
+						int src = SUB_F(a);
+						mCode[pc * 4 + 2] = src;
+						if (dst == src) {
+							mCode[pc * 4 + 0] = ROP_NOP;
+						} else {
+							KILL_F(dst);
+							if (dst >= 0 && dst < nF && src >= 0 && src < nF) aliasF[dst] = src;
+						}
+						break;
+					}
+					case ROP_ADD_F: case ROP_SUB_F: case ROP_MUL_F: case ROP_DIV_F: case ROP_MOD_F:
+					case ROP_MATH_MIN_F: case ROP_MATH_MAX_F:
+						mCode[pc * 4 + 2] = SUB_F(a);
+						mCode[pc * 4 + 3] = SUB_F(bc);
+						KILL_F(dst);
+						break;
+					case ROP_MATH_BINARY_F: {
+						int rhsF = bc & 0x00FFFFFF;
+						mCode[pc * 4 + 2] = SUB_F(a);
+						mCode[pc * 4 + 3] = (bc & 0xFF000000) | (SUB_F(rhsF) & 0x00FFFFFF);
+						KILL_F(dst);
+						break;
+					}
+					case ROP_NEG_F: case ROP_MATH_ABS_F: case ROP_MATH_UNARY_F:
+						mCode[pc * 4 + 2] = SUB_F(a);
+						KILL_F(dst);
+						break;
+					case ROP_CMP_F: {
+						int rhsF = bc & 0x00FFFFFF;
+						mCode[pc * 4 + 2] = SUB_F(a);
+						mCode[pc * 4 + 3] = (bc & 0xFF000000) | (SUB_F(rhsF) & 0x00FFFFFF);
+						break;
+					}
+					case ROP_JCC_F:
+						mCode[pc * 4 + 1] = SUB_F(dst);
+						mCode[pc * 4 + 2] = SUB_F(a);
+						break;
+					case ROP_F2I: case ROP_SET_SLOT_F: case ROP_SET_OBJ_SLOT_F:
+					case ROP_MOPS_SF32: case ROP_MOPS_SF64: case ROP_VEC_SET_F:
+					case ROP_BOX_F: case ROP_FRAME_CONST:
+						mCode[pc * 4 + 2] = SUB_F(a);
+						break;
+					case ROP_RET_F: case ROP_PROP_SET_F: case ROP_LATE_SET_IF:
+						mCode[pc * 4 + 1] = SUB_F(dst);
+						break;
+					case ROP_CONST_F: case ROP_I2F: case ROP_U2F:
+					case ROP_GET_SLOT_F: case ROP_GET_OBJ_SLOT_F:
+					case ROP_MOPS_LF32: case ROP_MOPS_LF64: case ROP_VEC_GET_F:
+					case ROP_UNBOX_F: case ROP_UNBOX_U: case ROP_PROP_GET_F: case ROP_LATE_GET_IF:
+					case ROP_HOST_OP_F:
+						KILL_F(dst);
+						break;
+					case ROP_CALL_SELF: case ROP_CALL_OBJ: case ROP_CALL_CLOSURE:
+					case ROP_CALL_DYN: case ROP_NEW_REC: case ROP_NEW_ARR:
+						RESET_ALIAS_F();
+						break;
+					default:
+						break;
+				}
+			}
+			#undef RESET_ALIAS_F
+			#undef SUB_F
+			#undef KILL_F
+			free(aliasF);
+		}
+		int *readF = (int*)malloc((size_t)nF * sizeof(int));
+		if (readF) {
+			for (int pass = 0; pass < 2; pass++) {
+				memset(readF, 0, (size_t)nF * sizeof(int));
+				for (int cs = 0; cs < meta->numCallSites; cs++) {
+					int off = meta->callSiteOffsets[cs];
+					int cnt = meta->callSiteCounts[cs];
+					for (int k = 0; k < cnt; k++) {
+						int32_t enc = meta->callArgsFlat[off + k];
+						if (meta->isWholeMethod) {
+							if (((enc >> 16) & 0xFF) == 3) {
+								int fr = enc & 0xFFFF;
+								if (fr >= 0 && fr < nF) readF[fr]++;
+							}
+						} else if (enc >= 0 && enc < nF) {
+							readF[enc]++;
+						}
+					}
+				}
+				#define USE_F(r) do { int _f = (r); if (_f >= 0 && _f < nF) readF[_f]++; } while (0)
+				for (int pc = 0; pc < opCount; pc++) {
+					int op  = mCode[pc * 4 + 0];
+					int dst = mCode[pc * 4 + 1];
+					int a   = mCode[pc * 4 + 2];
+					int bc  = mCode[pc * 4 + 3];
+					switch (op) {
+						case ROP_MOV_F: case ROP_NEG_F: case ROP_MATH_ABS_F: case ROP_MATH_UNARY_F:
+						case ROP_F2I: case ROP_SET_SLOT_F: case ROP_SET_OBJ_SLOT_F:
+						case ROP_MOPS_SF32: case ROP_MOPS_SF64: case ROP_VEC_SET_F:
+						case ROP_BOX_F: case ROP_FRAME_CONST:
+							USE_F(a); break;
+						case ROP_ADD_F: case ROP_SUB_F: case ROP_MUL_F: case ROP_DIV_F: case ROP_MOD_F:
+						case ROP_MATH_MIN_F: case ROP_MATH_MAX_F:
+							USE_F(a); USE_F(bc); break;
+						case ROP_MATH_BINARY_F: case ROP_CMP_F:
+							USE_F(a); USE_F(bc & 0x00FFFFFF); break;
+						case ROP_HOST_OP_F:
+							USE_F(bc & 0xFFFF); USE_F((bc >> 16) & 0xFFFF); break;
+						case ROP_JCC_F:
+							USE_F(dst); USE_F(a); break;
+						case ROP_RET_F: case ROP_PROP_SET_F: case ROP_LATE_SET_IF:
+							USE_F(dst); break;
+						default:
+							break;
+					}
+				}
+				#undef USE_F
+				int anyDeadF = 0;
+				for (int pc = 0; pc < opCount; pc++) {
+					int op  = mCode[pc * 4 + 0];
+					int dst = mCode[pc * 4 + 1];
+					if (op == ROP_MOV_F && dst >= 0 && dst < nF && readF[dst] == 0) {
+						mCode[pc * 4 + 0] = ROP_NOP;
+						anyDeadF = 1;
+					}
+				}
+				if (!anyDeadF) break;
+			}
+			free(readF);
 		}
 	}
 
@@ -1783,6 +2204,11 @@ static SljitMethodFn compile_reg_method(
 						mCode[pc * 4 + 1] = SUB_V(dst);
 						break;
 					}
+					case ROP_LATE_GET_IF: case ROP_LATE_GET_II: case ROP_LATE_SET_IF: case ROP_LATE_SET_II: {
+						int rv = SUB_V((a >> 16) & 0xFFFF);
+						mCode[pc * 4 + 2] = ((rv & 0xFFFF) << 16) | (a & 0xFFFF);
+						break;
+					}
 					case ROP_CALL_DYN:
 						RESET_V();
 						break;
@@ -1840,6 +2266,8 @@ static SljitMethodFn compile_reg_method(
 							USE_V((a >> 16) & 0xFFFF); USE_V(a & 0xFFFF); break;
 						case ROP_LATE_SET_V:
 							USE_V(dst); USE_V((a >> 16) & 0xFFFF); USE_V(a & 0xFFFF); break;
+						case ROP_LATE_GET_IF: case ROP_LATE_GET_II: case ROP_LATE_SET_IF: case ROP_LATE_SET_II:
+							USE_V((a >> 16) & 0xFFFF); break;
 						default:
 							break;
 					}
@@ -1886,7 +2314,7 @@ static SljitMethodFn compile_reg_method(
 					case ROP_GET_OBJ_SLOT_I: case ROP_GET_OBJ_SLOT_F: case ROP_GET_OBJ_SLOT_O:
 					case ROP_CALL_OBJ: case ROP_CALL_CLOSURE: case ROP_BOX_O:
 						USE_P(a); break;
-					case ROP_SET_OBJ_SLOT_I: case ROP_SET_OBJ_SLOT_F: case ROP_RET_O:
+					case ROP_SET_OBJ_SLOT_I: case ROP_SET_OBJ_SLOT_F: case ROP_RET_O: case ROP_CHECK_NONNULL_P:
 						USE_P(dst); break;
 					case ROP_SET_OBJ_SLOT_O:
 						USE_P(dst); USE_P(a); break;
@@ -1943,6 +2371,8 @@ static SljitMethodFn compile_reg_method(
 					READ_NON_IMM(a); READ_IMM_OK(bc); WRITE_NON_CONST(dst); break;
 				case ROP_MUL_I:
 					READ_NON_IMM(a); READ_NON_IMM(bc); WRITE_NON_CONST(dst); break;
+				case ROP_MOD_I:
+					READ_NON_IMM(a); READ_IMM_OK(bc); WRITE_NON_CONST(dst); break;
 				case ROP_CMP_I:
 					READ_NON_IMM(a); READ_IMM_OK(bc & 0x00FFFFFF); WRITE_NON_CONST(dst); break;
 				case ROP_JCC_I:
@@ -1976,6 +2406,12 @@ static SljitMethodFn compile_reg_method(
 				case ROP_UNBOX_I: case ROP_UNBOX_B: case ROP_PROP_GET_I:
 				case ROP_DYN_EQ: case ROP_DYN_CMP: case ROP_STR_EQ: case ROP_IS_TYPE:
 					WRITE_NON_CONST(dst); break;
+				case ROP_LATE_GET_IF: case ROP_LATE_SET_IF:
+					READ_NON_IMM(a & 0xFFFF); break;
+				case ROP_LATE_GET_II:
+					READ_NON_IMM(a & 0xFFFF); WRITE_NON_CONST(dst); break;
+				case ROP_LATE_SET_II:
+					READ_NON_IMM(dst); READ_NON_IMM(a & 0xFFFF); break;
 				default:
 					break;
 			}
@@ -1992,10 +2428,58 @@ static SljitMethodFn compile_reg_method(
 		free(constDefs); free(otherDefs); free(seenBeforeDef); free(bbDef); free(badImmUse);
 	}
 
+	/* Pass C: Intra-Basic-Block Trap-Free ROP_GAS_CHARGE Coalescing */
+	{
+		int lastGasPc = -1;
+		for (int pc = 0; pc < opCount; pc++) {
+			if (pc == 0 || isTarget[pc]) lastGasPc = -1;
+			int op = mCode[pc * 4 + 0];
+			if (op == ROP_GAS_CHARGE) {
+				if (lastGasPc >= 0) {
+					mCode[lastGasPc * 4 + 2] += mCode[pc * 4 + 2];
+					mCode[pc * 4 + 0] = ROP_NOP;
+				} else {
+					lastGasPc = pc;
+				}
+				continue;
+			}
+			switch (op) {
+				case ROP_NOP:
+				case ROP_CONST_I: case ROP_CONST_F: case ROP_CONST_NULL: case ROP_CONST_OBJ: case ROP_CONST_VAL:
+				case ROP_MOV_I: case ROP_MOV_F: case ROP_MOV_P: case ROP_MOV_V: case ROP_THIS_P:
+				case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I:
+				case ROP_AND_I: case ROP_OR_I: case ROP_XOR_I:
+				case ROP_SHL_I: case ROP_SHR_I: case ROP_USHR_I:
+				case ROP_NEG_I: case ROP_BITNOT_I: case ROP_NOT_B:
+				case ROP_SIGN1_I: case ROP_SIGN8_I: case ROP_SIGN16_I:
+				case ROP_INCR_I: case ROP_DECR_I:
+				case ROP_ADD_F: case ROP_SUB_F: case ROP_MUL_F: case ROP_DIV_F:
+				case ROP_NEG_F: case ROP_MATH_ABS_F: case ROP_MATH_MIN_F: case ROP_MATH_MAX_F:
+				case ROP_I2F: case ROP_U2F: case ROP_F2I:
+				case ROP_CMP_I: case ROP_CMP_F: case ROP_CMP_P:
+				case ROP_GET_SLOT_I: case ROP_GET_SLOT_F: case ROP_GET_SLOT_O:
+				case ROP_SET_SLOT_I: case ROP_SET_SLOT_F: case ROP_SET_SLOT_O:
+				case ROP_BOX_I: case ROP_BOX_F: case ROP_BOX_O:
+					break;
+				default:
+					lastGasPc = -1;
+					break;
+			}
+		}
+	}
+
+	int coldTermPc = opCount;
+	for (int pc = 0; pc < opCount; pc++) {
+		if (code[pc * 4 + 0] == ROP_LABEL && code[pc * 4 + 3] == -1) {
+			coldTermPc = pc;
+			break;
+		}
+	}
+
 	int *freqI = nI > 0 ? (int*)calloc((size_t)nI, sizeof(int)) : NULL;
 	int *freqF = nF > 0 ? (int*)calloc((size_t)nF, sizeof(int)) : NULL;
 	int *loopDepth = (int*)calloc((size_t)(opCount + 2), sizeof(int));
-	for (int pc = 0; pc < opCount; pc++) {
+	for (int pc = 0; pc < coldTermPc; pc++) {
 		int op = code[pc * 4 + 0];
 		int tgt = -1;
 		if (op == ROP_JMP || op == ROP_JNZ_I || op == ROP_JZ_I) tgt = code[pc * 4 + 2];
@@ -2007,7 +2491,7 @@ static SljitMethodFn compile_reg_method(
 	}
 	int curLoop = 0;
 	int cCallWeight = 0;
-	for (int pc = 0; pc < opCount; pc++) {
+	for (int pc = 0; pc < coldTermPc; pc++) {
 		curLoop += loopDepth[pc];
 		int w = (curLoop > 0) ? 16 : 1;
 		int op  = code[pc * 4 + 0];
@@ -2015,13 +2499,12 @@ static SljitMethodFn compile_reg_method(
 		int a   = code[pc * 4 + 2];
 		int bc  = code[pc * 4 + 3];
 		switch (op) {
-			case ROP_MOD_F: case ROP_MATH_UNARY_F: case ROP_MATH_BINARY_F:
+			case ROP_MATH_UNARY_F: case ROP_MATH_BINARY_F:
 			case ROP_FRAME_GET:
 			case ROP_CALL_SELF: case ROP_CALL_OBJ: case ROP_CALL_CLOSURE:
-			case ROP_UNBOX_U: case ROP_UNBOX_B: case ROP_UNBOX_O:
+			case ROP_UNBOX_U: case ROP_UNBOX_O:
 			case ROP_COERCE_S: case ROP_CONVERT_S:
 			case ROP_PROP_SET_V:
-			case ROP_LATE_GET_V: case ROP_LATE_SET_V:
 			case ROP_NEW_REC: case ROP_NEW_ARR:
 			case ROP_DYN_CMP: case ROP_STR_EQ: case ROP_TYPEOF_S:
 			case ROP_IS_TYPE: case ROP_AS_TYPE: case ROP_COERCE_TYPE:
@@ -2049,7 +2532,7 @@ static SljitMethodFn compile_reg_method(
 				BUMP_I(dst); BUMP_I(a); break;
 			case ROP_INCR_I: case ROP_DECR_I: case ROP_JNZ_I: case ROP_JZ_I: case ROP_RET_I:
 				BUMP_I(dst); break;
-			case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I:
+			case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I: case ROP_MOD_I:
 			case ROP_SHL_I: case ROP_SHR_I: case ROP_USHR_I:
 			case ROP_AND_I: case ROP_OR_I: case ROP_XOR_I:
 				BUMP_I(dst); BUMP_I(a); BUMP_I(bc); break;
@@ -2097,6 +2580,10 @@ static SljitMethodFn compile_reg_method(
 				BUMP_I(dst); break;
 			case ROP_PROP_SET_F:
 				BUMP_F(dst); break;
+			case ROP_LATE_GET_IF: case ROP_LATE_SET_IF:
+				BUMP_F(dst); BUMP_I(a & 0xFFFF); break;
+			case ROP_LATE_GET_II: case ROP_LATE_SET_II:
+				BUMP_I(dst); BUMP_I(a & 0xFFFF); break;
 			default: break;
 		}
 		#undef BUMP_I
@@ -2134,19 +2621,279 @@ static SljitMethodFn compile_reg_method(
 	free(freqF);
 	free(loopDepth);
 
+	/* Identify virtual float regs whose ONLY definition in the method is a single ROP_CONST_F value */
+	int *constPinIdxF = nF > 0 ? (int*)malloc((size_t)nF * sizeof(int)) : NULL;
+	if (nF > 0 && constPinIdxF) {
+		for (int f = 0; f < nF; f++) constPinIdxF[f] = -2; /* -2 = unseen, >=0 = unique constIdx, -1 = non-const/multi */
+		int fpCursor = 0;
+		for (int p = 0; p < meta->paramCount; p++) {
+			if (meta->paramKinds[p] == 3) {
+				if (fpCursor < nF) constPinIdxF[fpCursor] = -1;
+				fpCursor++;
+			}
+		}
+		for (int pc = 0; pc < opCount; pc++) {
+			int op  = code[pc * 4 + 0];
+			int dst = code[pc * 4 + 1];
+			int a   = code[pc * 4 + 2];
+			int bc  = code[pc * 4 + 3];
+			#define READ_CF(r) do { int _f = (r); if (_f >= 0 && _f < nF && constPinIdxF[_f] == -2) constPinIdxF[_f] = -1; } while (0)
+			#define KILL_CF(r) do { int _f = (r); if (_f >= 0 && _f < nF) constPinIdxF[_f] = -1; } while (0)
+			switch (op) {
+				case ROP_CONST_F:
+					if (dst >= 0 && dst < nF) {
+						if (a < 0 || a >= floatConstCount) constPinIdxF[dst] = -1;
+						else if (constPinIdxF[dst] == -2) constPinIdxF[dst] = a;
+						else if (constPinIdxF[dst] != a) constPinIdxF[dst] = -1;
+					}
+					break;
+				case ROP_MOV_F: case ROP_NEG_F: case ROP_MATH_ABS_F: case ROP_MATH_UNARY_F:
+					READ_CF(a); KILL_CF(dst); break;
+				case ROP_ADD_F: case ROP_SUB_F: case ROP_MUL_F: case ROP_DIV_F: case ROP_MOD_F:
+				case ROP_MATH_MIN_F: case ROP_MATH_MAX_F:
+					READ_CF(a); READ_CF(bc); KILL_CF(dst); break;
+				case ROP_MATH_BINARY_F:
+					READ_CF(a); READ_CF(bc & 0x00FFFFFF); KILL_CF(dst); break;
+				case ROP_CMP_F:
+					READ_CF(a); READ_CF(bc & 0x00FFFFFF); break;
+				case ROP_JCC_F:
+					READ_CF(dst); READ_CF(a); break;
+				case ROP_F2I: case ROP_SET_SLOT_F: case ROP_SET_OBJ_SLOT_F:
+				case ROP_MOPS_SF32: case ROP_MOPS_SF64: case ROP_VEC_SET_F:
+				case ROP_BOX_F: case ROP_FRAME_CONST:
+					READ_CF(a); break;
+				case ROP_RET_F: case ROP_PROP_SET_F: case ROP_LATE_SET_IF:
+					READ_CF(dst); break;
+				case ROP_I2F: case ROP_U2F: case ROP_GET_SLOT_F: case ROP_GET_OBJ_SLOT_F:
+				case ROP_MOPS_LF32: case ROP_MOPS_LF64: case ROP_VEC_GET_F:
+				case ROP_UNBOX_F: case ROP_UNBOX_U: case ROP_PROP_GET_F: case ROP_LATE_GET_IF:
+					KILL_CF(dst); break;
+				case ROP_HOST_OP_F:
+					READ_CF(bc & 0xFFFF); READ_CF((bc >> 16) & 0xFFFF); KILL_CF(dst); break;
+				case ROP_CALL_SELF: case ROP_CALL_OBJ: case ROP_CALL_CLOSURE: case ROP_CALL_DYN:
+					KILL_CF(dst); break;
+				default:
+					break;
+			}
+			#undef READ_CF
+			#undef KILL_CF
+		}
+		for (int ci = 0; ci < 64 && ci < floatConstCount; ci++) {
+			int cvr = splitConstVRegF[ci];
+			if (cvr >= origNF && cvr < nF) constPinIdxF[cvr] = ci;
+		}
+	}
+	pm.floatConsts = floatConsts;
+	pm.floatConstCount = floatConstCount;
+	pm.origNF = origNF;
+	pm.totalNF = nF;
+	pm.constPinIdxF = constPinIdxF;
+
 	struct sljit_compiler *C = sljit_create_compiler(NULL);
-	if (!C) { free(mCode); free(isTarget); free(pureBbImm); return NULL; }
+	if (!C) { free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); return NULL; }
 
 	/* Reserve local stack slot [0..7] for float<->bits or double const staging */
 	sljit_s32 nIntScratch = 3 + pm.numPinScratchI; /* R0..R2 + R3..R5 */
 	sljit_s32 nSaved = 3 + pm.numPinSavedI;        /* S0..S2 + S3.. */
 	sljit_s32 nFloatScratch = 2 + pm.numPinF;      /* FR0..FR1 + FR2..FR12 */
-	sljit_emit_enter(C, 0, SLJIT_ARGS1(W, P), nIntScratch | SLJIT_ENTER_FLOAT(nFloatScratch), nSaved, 16);
+	int leafVecV[2] = {-1, -1};
+	int leafVecK[2] = {0, 0};
+	int leafVecW[2] = {0, 0};
+	if (meta->isWholeMethod && nV > 0 && g_swf_vec_hl_type != NULL && g_vec_fastkind_off >= 0) {
+		int hasAnyCallLV = 0;
+		for (int pc = 0; pc < opCount; pc++) {
+			int op = code[pc * 4 + 0];
+			if (op == ROP_CALL_SELF || op == ROP_CALL_OBJ || op == ROP_CALL_CLOSURE || op == ROP_CALL_DYN) {
+				hasAnyCallLV = 1;
+				break;
+			}
+		}
+		if (!hasAnyCallLV) {
+			int *vDefs = (int*)calloc((size_t)nV, sizeof(int));
+			int *vReqK = (int*)calloc((size_t)nV, sizeof(int));
+			int *vHasW = (int*)calloc((size_t)nV, sizeof(int));
+			if (vDefs && vReqK && vHasW) {
+				int vParamCnt = 0;
+				for (int p = 0; p < meta->paramCount; p++)
+					if (meta->paramKinds[p] == 13 || meta->paramKinds[p] == 0)
+						vDefs[vParamCnt++] = 2;
+				for (int pc = 0; pc < opCount; pc++) {
+					int op  = code[pc * 4 + 0];
+					int dst = code[pc * 4 + 1];
+					int a   = code[pc * 4 + 2];
+					switch (op) {
+						case ROP_CONST_VAL: case ROP_MOV_V: case ROP_BOX_I: case ROP_BOX_F: case ROP_BOX_O:
+						case ROP_COERCE_O: case ROP_GET_SLOT_V: case ROP_PROP_GET_V: case ROP_LATE_GET_V:
+						case ROP_LEX_GET_V: case ROP_NEW_REC: case ROP_NEW_ARR: case ROP_DYN_ADD:
+						case ROP_AS_TYPE: case ROP_COERCE_TYPE:
+							if (dst >= 0 && dst < nV) vDefs[dst]++;
+							break;
+						case ROP_LATE_GET_IF: case ROP_LATE_SET_IF: {
+							int rv = (a >> 16) & 0xFFFF;
+							if (rv >= 0 && rv < nV) {
+								vReqK[rv] = (vReqK[rv] == 0 || vReqK[rv] == 2) ? 2 : -1;
+								if (op == ROP_LATE_SET_IF) vHasW[rv] = 1;
+							}
+							break;
+						}
+						case ROP_LATE_GET_II: case ROP_LATE_SET_II: {
+							int rv = (a >> 16) & 0xFFFF;
+							if (rv >= 0 && rv < nV) {
+								vReqK[rv] = (vReqK[rv] == 0 || vReqK[rv] == 1) ? 1 : -1;
+								if (op == ROP_LATE_SET_II) vHasW[rv] = 1;
+							}
+							break;
+						}
+						default:
+							break;
+					}
+				}
+				int nSlot = 0;
+				for (int v = 0; v < nV && nSlot < 2; v++) {
+					if (vDefs[v] == 1 && (vReqK[v] == 1 || vReqK[v] == 2)) {
+						leafVecV[nSlot] = v;
+						leafVecK[nSlot] = vReqK[v];
+						leafVecW[nSlot] = vHasW[v];
+						nSlot++;
+					}
+				}
+			}
+			free(vDefs); free(vReqK); free(vHasW);
+		}
+	}
+
+	int leafObjP[2] = {-1, -1};
+	int leafObjW[2] = {0, 0};
+	if (!meta->isWholeMethod && nP > 0 && g_obj_jithdr_off > 0) {
+		int hasAnyCallLO = 0;
+		for (int pc = 0; pc < opCount; pc++) {
+			int op = code[pc * 4 + 0];
+			if (op == ROP_CALL_SELF || op == ROP_CALL_OBJ || op == ROP_CALL_CLOSURE || op == ROP_CALL_DYN || op == ROP_HOST_OP_F) {
+				hasAnyCallLO = 1;
+				break;
+			}
+		}
+		if (!hasAnyCallLO) {
+			int *pDefs = (int*)calloc((size_t)nP, sizeof(int));
+			int *pNonEntry = (int*)calloc((size_t)nP, sizeof(int));
+			int *pTouch = (int*)calloc((size_t)nP, sizeof(int));
+			int *pHasW = (int*)calloc((size_t)nP, sizeof(int));
+			if (pDefs && pNonEntry && pTouch && pHasW) {
+				int pParamCnt = 0;
+				for (int p = 0; p < meta->paramCount; p++)
+					if (meta->paramKinds[p] == 12 && pParamCnt < nP)
+						pDefs[pParamCnt++] = 1;
+				int inEntryBb = 1;
+				for (int pc = 0; pc < opCount; pc++) {
+					if (pc > 0 && isTarget[pc]) inEntryBb = 0;
+					int op  = code[pc * 4 + 0];
+					int dst = code[pc * 4 + 1];
+					int a   = code[pc * 4 + 2];
+					switch (op) {
+						case ROP_LABEL:
+							if (pc > 0) inEntryBb = 0;
+							break;
+						case ROP_JMP: case ROP_JNZ_I: case ROP_JZ_I:
+						case ROP_JCC_I: case ROP_JCC_F: case ROP_JCC_P:
+							inEntryBb = 0;
+							break;
+						case ROP_CONST_NULL: case ROP_MOV_P: case ROP_THIS_P:
+						case ROP_GET_SLOT_O: case ROP_GET_OBJ_SLOT_O:
+							if (dst >= 0 && dst < nP) {
+								pDefs[dst]++;
+								if (!inEntryBb) pNonEntry[dst] = 1;
+							}
+							break;
+						case ROP_GET_OBJ_SLOT_I: case ROP_GET_OBJ_SLOT_F:
+							if (a >= 0 && a < nP) pTouch[a]++;
+							break;
+						case ROP_SET_OBJ_SLOT_I: case ROP_SET_OBJ_SLOT_F:
+							if (dst >= 0 && dst < nP) { pTouch[dst]++; pHasW[dst] = 1; }
+							break;
+						case ROP_CHECK_NONNULL_P:
+							if (dst >= 0 && dst < nP) pTouch[dst]++;
+							break;
+						default:
+							break;
+					}
+				}
+				int nObjSlot = 0;
+				for (int p = 0; p < nP && nObjSlot < 2; p++) {
+					if (pDefs[p] == 1 && !pNonEntry[p] && pTouch[p] >= 2) {
+						leafObjP[nObjSlot] = p;
+						leafObjW[nObjSlot] = pHasW[p];
+						nObjSlot++;
+					}
+				}
+			}
+			free(pDefs); free(pNonEntry); free(pTouch); free(pHasW);
+		}
+	}
+
+	uint8_t *leafObjDom0 = NULL;
+	uint8_t *leafObjDom1 = NULL;
+	if (leafObjP[0] >= 0 && opCount > 0) {
+		leafObjDom0 = (uint8_t*)calloc((size_t)opCount, 1);
+		if (leafObjP[1] >= 0) leafObjDom1 = (uint8_t*)calloc((size_t)opCount, 1);
+		for (int s = 0; s < 2; s++) {
+			int targetP = leafObjP[s];
+			uint8_t *domArr = (s == 0) ? leafObjDom0 : leafObjDom1;
+			if (targetP < 0 || !domArr) continue;
+			for (int pc0 = 1; pc0 < opCount; pc0++) {
+				int op0 = code[pc0 * 4 + 0];
+				int d0  = code[pc0 * 4 + 1];
+				int a0  = code[pc0 * 4 + 2];
+				int checksP = (op0 == ROP_CHECK_NONNULL_P && d0 == targetP)
+					|| ((op0 == ROP_GET_OBJ_SLOT_I || op0 == ROP_GET_OBJ_SLOT_F) && a0 == targetP)
+					|| ((op0 == ROP_SET_OBJ_SLOT_I || op0 == ROP_SET_OBJ_SLOT_F) && d0 == targetP);
+				if (!checksP || domArr[pc0]) continue;
+				int domEnd = opCount;
+				int shrunk = 1;
+				while (shrunk && domEnd > pc0 + 1) {
+					shrunk = 0;
+					for (int j = 0; j < opCount; j++) {
+						if (j >= pc0 && j < domEnd) continue;
+						int jop = code[j * 4 + 0];
+						int jt = -1;
+						if (jop == ROP_JMP || jop == ROP_JNZ_I || jop == ROP_JZ_I) jt = code[j * 4 + 2];
+						else if (jop == ROP_JCC_I || jop == ROP_JCC_F || jop == ROP_JCC_P) jt = code[j * 4 + 3] & 0x00FFFFFF;
+						if (jt > pc0 && jt < domEnd) { domEnd = jt; shrunk = 1; }
+					}
+				}
+				for (int q = pc0 + 1; q < domEnd; q++) domArr[q] = 1;
+			}
+		}
+	}
+
+	sljit_emit_enter(C, 0, SLJIT_ARGS1(W, P), nIntScratch | SLJIT_ENTER_FLOAT(nFloatScratch), nSaved, 48);
+	if (leafVecV[0] >= 0 || leafObjP[0] >= 0) sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), 16, SLJIT_IMM, 0);
+	if (leafVecV[1] >= 0) sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), 24, SLJIT_IMM, 0);
+	if (leafObjP[1] >= 0) sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), 32, SLJIT_IMM, 0);
 
 	/* Load ctx->ri into S2, gas into S1, and preload pinned registers */
 	sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RI);
 	sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_VM_STATE);
 	sljit_emit_op1(C, SLJIT_MOV32, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_R0), 0);
+	/* Pre-stage pinned single-def float constants into ctx->rf once in prologue so loops emit 0 instructions! */
+	if (constPinIdxF != NULL && pm.numPinF > 0) {
+		int anyConstPinF = 0;
+		for (int pi = 0; pi < pm.numPinF; pi++) {
+			int vf = pm.pinVRegF[pi];
+			if (vf >= 0 && vf < nF && constPinIdxF[vf] >= 0) { anyConstPinF = 1; break; }
+		}
+		if (anyConstPinF) {
+			sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RF);
+			for (int pi = 0; pi < pm.numPinF; pi++) {
+				int vf = pm.pinVRegF[pi];
+				if (vf >= 0 && vf < nF && constPinIdxF[vf] >= 0) {
+					const double *cfp = &floatConsts[constPinIdxF[vf]];
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)cfp);
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_R0), 0);
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R2), (sljit_sw)vf * 8, SLJIT_FR0, 0);
+				}
+			}
+		}
+	}
 	reload_pinned_ints(C, &pm);
 	reload_pinned_floats(C, &pm);
 
@@ -2222,10 +2969,12 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_CONST_F: {
+				int hwF = find_pin_f(&pm, dst);
+				if (hwF >= 0 && constPinIdxF != NULL && dst >= 0 && dst < nF && constPinIdxF[dst] >= 0)
+					break;
 				const double *fp = (a >= 0 && a < floatConstCount) ? &floatConsts[a] : NULL;
 				static const double zeroD = 0.0;
 				if (!fp) fp = &zeroD;
-				int hwF = find_pin_f(&pm, dst);
 				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)fp);
 				if (hwF >= 0) {
 					sljit_emit_fop1(C, SLJIT_MOV_F64, hwF, 0, SLJIT_MEM1(SLJIT_R0), 0);
@@ -2275,23 +3024,33 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_F2I: {
-				/* Fast in-range hardware FCVTZS/CVTTSD2SI; out-of-range/NaN calls bit-exact helper_as3_f2i */
+				load_vf(C, &pm, SLJIT_FR0, a);
+				int hwDst = find_pin_i(&pm, dst);
+				int outR = hwDst >= 0 ? hwDst : SLJIT_R0;
+#if defined(SLJIT_CONFIG_X86) && SLJIT_CONFIG_X86
+				/* On x86/x86_64, CVTTSD2SI returns 0x80000000 (Integer Indefinite) on NaN, +-Inf, and any out-of-int32 value! */
+				sljit_emit_fop1(C, SLJIT_CONV_S32_FROM_F64, outR, 0, SLJIT_FR0, 0);
+				struct sljit_jump *jSlowIndef = sljit_emit_cmp(C, (SLJIT_EQUAL | SLJIT_32), outR, 0, SLJIT_IMM, (sljit_sw)(int32_t)0x80000000u);
+				if (hwDst < 0) store_vi(C, &pm, dst, SLJIT_R0);
+				struct sljit_jump *jDone = sljit_emit_jump(C, SLJIT_JUMP);
+				sljit_set_label(jSlowIndef, sljit_emit_label(C));
+				spill_pinned_floats(C, &pm);
+				sljit_emit_icall(C, SLJIT_CALL, SLJIT_ARGS1(32, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(helper_as3_f2i));
+				reload_pinned_floats(C, &pm);
+				store_vi(C, &pm, dst, SLJIT_RETURN_REG);
+				sljit_set_label(jDone, sljit_emit_label(C));
+#else
 				static const double kMinI32 = -2147483648.0;
 				static const double kMaxI32 =  2147483647.0;
-				load_vf(C, &pm, SLJIT_FR0, a);
 				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)&kMinI32);
 				sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR1, 0, SLJIT_MEM1(SLJIT_R0), 0);
 				struct sljit_jump *jSlow1 = sljit_emit_fcmp(C, SLJIT_UNORDERED_OR_LESS, SLJIT_FR0, 0, SLJIT_FR1, 0);
 				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)&kMaxI32);
 				sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR1, 0, SLJIT_MEM1(SLJIT_R0), 0);
 				struct sljit_jump *jSlow2 = sljit_emit_fcmp(C, SLJIT_UNORDERED_OR_GREATER, SLJIT_FR0, 0, SLJIT_FR1, 0);
-
-				int hwDst = find_pin_i(&pm, dst);
-				int outR = hwDst >= 0 ? hwDst : SLJIT_R0;
 				sljit_emit_fop1(C, SLJIT_CONV_S32_FROM_F64, outR, 0, SLJIT_FR0, 0);
 				if (hwDst < 0) store_vi(C, &pm, dst, SLJIT_R0);
 				struct sljit_jump *jDone = sljit_emit_jump(C, SLJIT_JUMP);
-
 				struct sljit_label *lSlow = sljit_emit_label(C);
 				sljit_set_label(jSlow1, lSlow);
 				sljit_set_label(jSlow2, lSlow);
@@ -2299,8 +3058,8 @@ static SljitMethodFn compile_reg_method(
 				sljit_emit_icall(C, SLJIT_CALL, SLJIT_ARGS1(32, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(helper_as3_f2i));
 				reload_pinned_floats(C, &pm);
 				store_vi(C, &pm, dst, SLJIT_RETURN_REG);
-
 				sljit_set_label(jDone, sljit_emit_label(C));
+#endif
 				break;
 			}
 
@@ -2440,22 +3199,98 @@ static SljitMethodFn compile_reg_method(
 				int hwB = find_pin_f(&pm, bc);
 				int hwD = find_pin_f(&pm, dst);
 				int fA = hwA >= 0 ? hwA : SLJIT_FR0;
-				int fB = hwB >= 0 ? hwB : SLJIT_FR1;
 				int fD = hwD >= 0 ? hwD : SLJIT_FR0;
 				if (hwA < 0) load_vf(C, &pm, SLJIT_FR0, a);
-				if (hwB < 0) load_vf(C, &pm, SLJIT_FR1, bc);
-				sljit_emit_fop2(C, fop, fD, 0, fA, 0, fB, 0);
+				if (hwB < 0 && constPinIdxF != NULL && bc >= 0 && bc < nF && constPinIdxF[bc] >= 0 && constPinIdxF[bc] < floatConstCount) {
+					const double *cfp = &floatConsts[constPinIdxF[bc]];
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)cfp);
+					sljit_emit_fop2(C, fop, fD, 0, fA, 0, SLJIT_MEM1(SLJIT_R2), 0);
+				} else {
+					int fB = hwB >= 0 ? hwB : SLJIT_FR1;
+					if (hwB < 0) load_vf(C, &pm, SLJIT_FR1, bc);
+					sljit_emit_fop2(C, fop, fD, 0, fA, 0, fB, 0);
+				}
 				if (hwD < 0) store_vf(C, &pm, dst, SLJIT_FR0);
 				break;
 			}
 
+			case ROP_MOD_I: {
+				if (bbHasConst && bc >= 0 && bc < nI && bbHasConst[bc]) {
+					int32_t d = bbConstVal[bc];
+					if (d == 0 || d == 1 || d == -1) {
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_IMM, 0);
+						store_vi(C, &pm, dst, SLJIT_R1);
+						break;
+					}
+					load_vi(C, &pm, SLJIT_R0, a);
+					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_IMM, d);
+					sljit_emit_op0(C, SLJIT_DIVMOD_S32);
+					store_vi(C, &pm, dst, SLJIT_R1);
+					break;
+				}
+				load_vi(C, &pm, SLJIT_R1, bc);
+				sljit_emit_op2(C, SLJIT_ADD32, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+				struct sljit_jump *jZeroModI = sljit_emit_cmp(C, (SLJIT_LESS_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_IMM, 1);
+				load_vi(C, &pm, SLJIT_R0, a);
+				sljit_emit_op0(C, SLJIT_DIVMOD_S32);
+				struct sljit_jump *jDoneModI = sljit_emit_jump(C, SLJIT_JUMP);
+				sljit_set_label(jZeroModI, sljit_emit_label(C));
+				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_IMM, 0);
+				sljit_set_label(jDoneModI, sljit_emit_label(C));
+				store_vi(C, &pm, dst, SLJIT_R1);
+				break;
+			}
+
 			case ROP_MOD_F: {
+				/* Inline SLJIT int32 modulo fast-path (preserves IEEE-754 -0.0 & NaN, zero C calls & zero XMM spills!) */
+				static const double kNegZeroMod = -0.0;
+				struct sljit_jump *jColdModF[4];
+				load_vf(C, &pm, SLJIT_FR1, bc);
+				sljit_emit_fop1(C, SLJIT_CONV_S32_FROM_F64, SLJIT_R1, 0, SLJIT_FR1, 0);
+				sljit_emit_op2(C, SLJIT_ADD32, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+				jColdModF[0] = sljit_emit_cmp(C, (SLJIT_LESS_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_IMM, 1);
+				sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, SLJIT_R1, 0);
+				jColdModF[1] = sljit_emit_fcmp(C, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
+
+				load_vf(C, &pm, SLJIT_FR0, a);
+				sljit_emit_fop1(C, SLJIT_CONV_S32_FROM_F64, SLJIT_R0, 0, SLJIT_FR0, 0);
+				jColdModF[2] = sljit_emit_cmp(C, (SLJIT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 0);
+				sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR1, 0, SLJIT_R0, 0);
+				jColdModF[3] = sljit_emit_fcmp(C, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
+
+				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R2, 0, SLJIT_R0, 0);
+				sljit_emit_op0(C, SLJIT_DIVMOD_S32);
+				struct sljit_jump *jNonZeroRem = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R1, 0, SLJIT_IMM, 0);
+				struct sljit_jump *jPosZeroRem = sljit_emit_cmp(C, (SLJIT_SIG_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_IMM, 0);
+				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)&kNegZeroMod);
+				sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_R0), 0);
+				store_vf(C, &pm, dst, SLJIT_FR0);
+				struct sljit_jump *jDoneNegZ = sljit_emit_jump(C, SLJIT_JUMP);
+
+				struct sljit_label *lConvRem = sljit_emit_label(C);
+				sljit_set_label(jNonZeroRem, lConvRem);
+				sljit_set_label(jPosZeroRem, lConvRem);
+				int hwModD = find_pin_f(&pm, dst);
+				if (hwModD >= 0) {
+					sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, hwModD, 0, SLJIT_R1, 0);
+				} else {
+					sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, SLJIT_R1, 0);
+					store_vf(C, &pm, dst, SLJIT_FR0);
+				}
+				struct sljit_jump *jDoneFastMod = sljit_emit_jump(C, SLJIT_JUMP);
+
+				struct sljit_label *lColdMod = sljit_emit_label(C);
+				for (int mi = 0; mi < 4; mi++) sljit_set_label(jColdModF[mi], lColdMod);
 				load_vf(C, &pm, SLJIT_FR0, a);
 				load_vf(C, &pm, SLJIT_FR1, bc);
 				spill_pinned_floats(C, &pm);
 				sljit_emit_icall(C, SLJIT_CALL, SLJIT_ARGS2(F64, F64, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(helper_fmod));
 				reload_pinned_floats(C, &pm);
 				store_vf(C, &pm, dst, SLJIT_FR0);
+
+				struct sljit_label *lDoneModF = sljit_emit_label(C);
+				sljit_set_label(jDoneNegZ, lDoneModF);
+				sljit_set_label(jDoneFastMod, lDoneModF);
 				break;
 			}
 
@@ -2928,10 +3763,16 @@ static SljitMethodFn compile_reg_method(
 				int hwL = find_pin_f(&pm, dst);
 				int hwR = find_pin_f(&pm, a);
 				int fL = hwL >= 0 ? hwL : SLJIT_FR0;
-				int fR = hwR >= 0 ? hwR : SLJIT_FR1;
 				if (hwL < 0) load_vf(C, &pm, SLJIT_FR0, dst);
-				if (hwR < 0) load_vf(C, &pm, SLJIT_FR1, a);
-				fixes[numFixes].jmp = sljit_emit_fcmp(C, map_float_cc(cc), fL, 0, fR, 0);
+				if (hwR < 0 && constPinIdxF != NULL && a >= 0 && a < nF && constPinIdxF[a] >= 0 && constPinIdxF[a] < floatConstCount) {
+					const double *cfp = &floatConsts[constPinIdxF[a]];
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)cfp);
+					fixes[numFixes].jmp = sljit_emit_fcmp(C, map_float_cc(cc), fL, 0, SLJIT_MEM1(SLJIT_R2), 0);
+				} else {
+					int fR = hwR >= 0 ? hwR : SLJIT_FR1;
+					if (hwR < 0) load_vf(C, &pm, SLJIT_FR1, a);
+					fixes[numFixes].jmp = sljit_emit_fcmp(C, map_float_cc(cc), fL, 0, fR, 0);
+				}
 				fixes[numFixes].targetPc = tgt;
 				numFixes++;
 				break;
@@ -3039,8 +3880,41 @@ static SljitMethodFn compile_reg_method(
 				break;
 			}
 
+			case ROP_CHECK_NONNULL_P: {
+				int cSlot = (dst == leafObjP[0]) ? 0 : ((dst == leafObjP[1]) ? 1 : -1);
+				if (cSlot >= 0) {
+					int isDom = (cSlot == 0 ? (leafObjDom0 && leafObjDom0[pc]) : (leafObjDom1 && leafObjDom1[pc]));
+					if (!isDom && !(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
+						sljit_sw spNums = cSlot == 0 ? 16 : 32;
+						sljit_sw spTags = cSlot == 0 ? 24 : 40;
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), spNums);
+						struct sljit_jump *jHit = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						load_vp(C, SLJIT_R0, dst);
+						trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+						if (leafObjW[cSlot]) {
+							sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spTags, SLJIT_R1, 0);
+						}
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spNums, SLJIT_R0, 0);
+						sljit_set_label(jHit, sljit_emit_label(C));
+					}
+					if (dst >= 0 && dst < BB_PTR_CAP) {
+						bsc.ptrNonNull[dst] = 1;
+						if (leafObjW[cSlot]) bsc.ptrDirty[dst] = 1;
+					}
+				} else if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
+					load_vp(C, SLJIT_R0, dst);
+					trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+					if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrNonNull[dst] = 1;
+				}
+				break;
+			}
+
 			case ROP_GET_OBJ_SLOT_I: {
-				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
+				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
 				int slotId = bc & 0xFFFF;
 				int cachedVi = bb_find_obj_slot(&bsc, a, slotId, 1);
 				if (cachedVi >= 0) {
@@ -3051,13 +3925,39 @@ static SljitMethodFn compile_reg_method(
 					bb_invalidate_vi(&bsc, dst);
 					if (cachedVi == dst) bb_record_obj_slot(&bsc, a, slotId, 1, dst);
 				} else {
-					load_vp(C, SLJIT_R0, a);
-					if (!(a >= 0 && a < BB_PTR_CAP && bsc.ptrNonNull[a])) {
-						trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-						if (a >= 0 && a < BB_PTR_CAP) bsc.ptrNonNull[a] = 1;
+					int cSlot = (a == leafObjP[0]) ? 0 : ((a == leafObjP[1]) ? 1 : -1);
+					if (cSlot >= 0) {
+						sljit_sw spNums = cSlot == 0 ? 16 : 32;
+						sljit_sw spTags = cSlot == 0 ? 24 : 40;
+						int isDom = (cSlot == 0 ? (leafObjDom0 && leafObjDom0[pc]) : (leafObjDom1 && leafObjDom1[pc]));
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), spNums);
+						if (!isDom && !(a >= 0 && a < BB_PTR_CAP && bsc.ptrNonNull[a])) {
+							struct sljit_jump *jHit = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+							load_vp(C, SLJIT_R0, a);
+							trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+							if (leafObjW[cSlot]) {
+								sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spTags, SLJIT_R1, 0);
+							}
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spNums, SLJIT_R0, 0);
+							sljit_set_label(jHit, sljit_emit_label(C));
+						}
+						if (a >= 0 && a < BB_PTR_CAP) {
+							bsc.ptrNonNull[a] = 1;
+							if (leafObjW[cSlot]) bsc.ptrDirty[a] = 1;
+						}
+					} else {
+						load_vp(C, SLJIT_R0, a);
+						if (!(a >= 0 && a < BB_PTR_CAP && bsc.ptrNonNull[a])) {
+							trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+							if (a >= 0 && a < BB_PTR_CAP) bsc.ptrNonNull[a] = 1;
+						}
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
 					}
-					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
-					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
 					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)slotId * 8);
 					int hwD = find_pin_i(&pm, dst);
 					int rD = hwD >= 0 ? hwD : SLJIT_R1;
@@ -3070,7 +3970,7 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_GET_OBJ_SLOT_F: {
-				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
+				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
 				int slotId = bc & 0xFFFF;
 				int cachedVf = bb_find_obj_slot(&bsc, a, slotId, 2);
 				if (cachedVf >= 0) {
@@ -3081,13 +3981,39 @@ static SljitMethodFn compile_reg_method(
 					bb_invalidate_vf(&bsc, dst);
 					if (cachedVf == dst) bb_record_obj_slot(&bsc, a, slotId, 2, dst);
 				} else {
-					load_vp(C, SLJIT_R0, a);
-					if (!(a >= 0 && a < BB_PTR_CAP && bsc.ptrNonNull[a])) {
-						trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-						if (a >= 0 && a < BB_PTR_CAP) bsc.ptrNonNull[a] = 1;
+					int cSlot = (a == leafObjP[0]) ? 0 : ((a == leafObjP[1]) ? 1 : -1);
+					if (cSlot >= 0) {
+						sljit_sw spNums = cSlot == 0 ? 16 : 32;
+						sljit_sw spTags = cSlot == 0 ? 24 : 40;
+						int isDom = (cSlot == 0 ? (leafObjDom0 && leafObjDom0[pc]) : (leafObjDom1 && leafObjDom1[pc]));
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), spNums);
+						if (!isDom && !(a >= 0 && a < BB_PTR_CAP && bsc.ptrNonNull[a])) {
+							struct sljit_jump *jHit = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+							load_vp(C, SLJIT_R0, a);
+							trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+							if (leafObjW[cSlot]) {
+								sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spTags, SLJIT_R1, 0);
+							}
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
+							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spNums, SLJIT_R0, 0);
+							sljit_set_label(jHit, sljit_emit_label(C));
+						}
+						if (a >= 0 && a < BB_PTR_CAP) {
+							bsc.ptrNonNull[a] = 1;
+							if (leafObjW[cSlot]) bsc.ptrDirty[a] = 1;
+						}
+					} else {
+						load_vp(C, SLJIT_R0, a);
+						if (!(a >= 0 && a < BB_PTR_CAP && bsc.ptrNonNull[a])) {
+							trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+							if (a >= 0 && a < BB_PTR_CAP) bsc.ptrNonNull[a] = 1;
+						}
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
 					}
-					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
-					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
 					int hwF = find_pin_f(&pm, dst);
 					int fD = hwF >= 0 ? hwF : SLJIT_FR0;
 					sljit_emit_fop1(C, SLJIT_MOV_F64, fD, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)slotId * 8);
@@ -3099,7 +4025,7 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_GET_OBJ_SLOT_O: {
-				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
+				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
 				int slotId = bc & 0xFFFF;
 				load_vp(C, SLJIT_R0, a);
 				if (!(a >= 0 && a < BB_PTR_CAP && bsc.ptrNonNull[a])) {
@@ -3120,7 +4046,7 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_SET_OBJ_SLOT_I: {
-				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
+				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
 				int slotId = bc & 0xFFFF;
 				int wtag   = (bc >> 16) & 0xFF;
 				int hwA = find_pin_i(&pm, a);
@@ -3128,20 +4054,44 @@ static SljitMethodFn compile_reg_method(
 					sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, hwA, 0);
 				else
 					sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_S2), (sljit_sw)a * 4);
-				load_vp(C, SLJIT_R0, dst);
-				if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
-					trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-					if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrNonNull[dst] = 1;
+				int cSlot = (dst == leafObjP[0]) ? 0 : ((dst == leafObjP[1]) ? 1 : -1);
+				if (cSlot >= 0) {
+					sljit_sw spNums = cSlot == 0 ? 16 : 32;
+					sljit_sw spTags = cSlot == 0 ? 24 : 40;
+					int isDom = (cSlot == 0 ? (leafObjDom0 && leafObjDom0[pc]) : (leafObjDom1 && leafObjDom1[pc]));
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), spNums);
+					if (!isDom && !(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
+						struct sljit_jump *jHit = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						load_vp(C, SLJIT_R0, dst);
+						trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spTags, SLJIT_R1, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spNums, SLJIT_R0, 0);
+						sljit_set_label(jHit, sljit_emit_label(C));
+					}
+					if (dst >= 0 && dst < BB_PTR_CAP) { bsc.ptrNonNull[dst] = 1; bsc.ptrDirty[dst] = 1; }
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R0), (sljit_sw)slotId * 8, SLJIT_FR0, 0);
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), spTags);
+					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 4, SLJIT_IMM, wtag);
+				} else {
+					load_vp(C, SLJIT_R0, dst);
+					if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
+						trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrNonNull[dst] = 1;
+					}
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+					if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrDirty[dst])) {
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
+						if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrDirty[dst] = 1;
+					}
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 8, SLJIT_FR0, 0);
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
+					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 4, SLJIT_IMM, wtag);
 				}
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
-				if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrDirty[dst])) {
-					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
-					if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrDirty[dst] = 1;
-				}
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
-				sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 8, SLJIT_FR0, 0);
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
-				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 4, SLJIT_IMM, wtag);
 				bb_invalidate_this_slot(&bsc, slotId);
 				bb_invalidate_obj_slot_aliased(&bsc, dst, slotId);
 				bb_record_obj_slot(&bsc, dst, slotId, 1, a);
@@ -3149,23 +4099,47 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_SET_OBJ_SLOT_F: {
-				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
+				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
 				int slotId = bc & 0xFFFF;
 				load_vf(C, &pm, SLJIT_FR0, a);
-				load_vp(C, SLJIT_R0, dst);
-				if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
-					trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-					if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrNonNull[dst] = 1;
+				int cSlot = (dst == leafObjP[0]) ? 0 : ((dst == leafObjP[1]) ? 1 : -1);
+				if (cSlot >= 0) {
+					sljit_sw spNums = cSlot == 0 ? 16 : 32;
+					sljit_sw spTags = cSlot == 0 ? 24 : 40;
+					int isDom = (cSlot == 0 ? (leafObjDom0 && leafObjDom0[pc]) : (leafObjDom1 && leafObjDom1[pc]));
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), spNums);
+					if (!isDom && !(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
+						struct sljit_jump *jHit = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						load_vp(C, SLJIT_R0, dst);
+						trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spTags, SLJIT_R1, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spNums, SLJIT_R0, 0);
+						sljit_set_label(jHit, sljit_emit_label(C));
+					}
+					if (dst >= 0 && dst < BB_PTR_CAP) { bsc.ptrNonNull[dst] = 1; bsc.ptrDirty[dst] = 1; }
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R0), (sljit_sw)slotId * 8, SLJIT_FR0, 0);
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), spTags);
+					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 4, SLJIT_IMM, 5);
+				} else {
+					load_vp(C, SLJIT_R0, dst);
+					if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrNonNull[dst])) {
+						trapVNullJmps[nVNullJ++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+						if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrNonNull[dst] = 1;
+					}
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
+					if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrDirty[dst])) {
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
+						if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrDirty[dst] = 1;
+					}
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 8, SLJIT_FR0, 0);
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
+					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 4, SLJIT_IMM, 5);
 				}
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)g_obj_jithdr_off);
-				if (!(dst >= 0 && dst < BB_PTR_CAP && bsc.ptrDirty[dst])) {
-					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), OFF_HDR_DIRTY_FLAG, SLJIT_IMM, 1);
-					if (dst >= 0 && dst < BB_PTR_CAP) bsc.ptrDirty[dst] = 1;
-				}
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_NUMS);
-				sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 8, SLJIT_FR0, 0);
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), OFF_HDR_SLOT_TAGS);
-				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R1), (sljit_sw)slotId * 4, SLJIT_IMM, 5);
 				bb_invalidate_this_slot(&bsc, slotId);
 				bb_invalidate_obj_slot_aliased(&bsc, dst, slotId);
 				bb_record_obj_slot(&bsc, dst, slotId, 2, a);
@@ -3173,7 +4147,7 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_SET_OBJ_SLOT_O: {
-				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
+				if (g_obj_jithdr_off <= 0) { sljit_free_compiler(C); free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes); free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps); return NULL; }
 				int slotId = bc & 0xFFFF;
 				load_vp(C, SLJIT_R1, a);
 				load_vp(C, SLJIT_R0, dst);
@@ -3349,14 +4323,17 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_BOX_I: {
-				load_vi(C, &pm, SLJIT_R1, a);
-				sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, SLJIT_R1, 0);
 				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
 				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 4, SLJIT_IMM, bc != 0 ? bc : AVM2_TAG_INT);
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
-				sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8, SLJIT_FR0, 0);
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
-				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * (sljit_sw)sizeof(void*), SLJIT_IMM, 0);
+				if (bbHasConst && a >= 0 && a < nI && bbHasConst[a] && bbConstVal[a] == 0) {
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+					sljit_emit_op1(C, SLJIT_MOV, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8, SLJIT_IMM, 0);
+				} else {
+					load_vi(C, &pm, SLJIT_R1, a);
+					sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, SLJIT_R1, 0);
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8, SLJIT_FR0, 0);
+				}
 				break;
 			}
 
@@ -3504,6 +4481,19 @@ static SljitMethodFn compile_reg_method(
 			}
 
 			case ROP_UNBOX_B: {
+				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)a * 4);
+				sljit_emit_op2(C, SLJIT_SUB32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, AVM2_TAG_BOOL);
+				struct sljit_jump *jColdUB = sljit_emit_cmp(C, (SLJIT_GREATER | SLJIT_32), SLJIT_R1, 0, SLJIT_IMM, 1);
+				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+				sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)a * 8);
+				sljit_emit_fop1(C, SLJIT_CONV_S32_FROM_F64, SLJIT_R0, 0, SLJIT_FR0, 0);
+				sljit_emit_op2u(C, SLJIT_SUB32 | SLJIT_SET_Z, SLJIT_R0, 0, SLJIT_IMM, 0);
+				sljit_emit_op_flags(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_NOT_EQUAL);
+				store_vi(C, &pm, dst, SLJIT_R0);
+				struct sljit_jump *jDoneUB = sljit_emit_jump(C, SLJIT_JUMP);
+
+				sljit_set_label(jColdUB, sljit_emit_label(C));
 				spill_pinned_floats(C, &pm);
 				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_S0, 0);
 				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, a);
@@ -3511,6 +4501,8 @@ static SljitMethodFn compile_reg_method(
 				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_RETURN_REG, 0);
 				reload_pinned_floats(C, &pm);
 				store_vi(C, &pm, dst, SLJIT_R0);
+
+				sljit_set_label(jDoneUB, sljit_emit_label(C));
 				break;
 			}
 
@@ -3685,7 +4677,8 @@ static SljitMethodFn compile_reg_method(
 				int isVR = (a >> 16) & 3;
 				int rReg = a & 0xFFFF;
 				struct sljit_jump *jDonePG = NULL;
-				struct sljit_jump *jColdPG[16];
+				struct sljit_jump *jDoneFixed = NULL;
+				struct sljit_jump *jColdPG[32];
 				int nColdPG = 0;
 
 				if (meta->wholeSites != NULL && siteIdxPG < meta->numWholeSites) {
@@ -3733,6 +4726,51 @@ static SljitMethodFn compile_reg_method(
 
 							sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_IMM, (sljit_sw)(uintptr_t)w0);
 							sljit_emit_op1(C, SLJIT_MOV32_S16, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R2), (sljit_sw)offsetof(WholePropWay, kind));
+
+							/* A cached instance slot needs no dynamic/record lookup. Guard the
+							 * live first way, not a compile-time receiver. Null/unset values
+							 * still need the clip-child and initialization checks in the helper. */
+							if (isVR != 2 && g_obj_jithdr_off > 0) {
+								struct sljit_jump *other = sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, WAY_FIXED_SLOT);
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_IMM, (sljit_sw)(uintptr_t)g_swf_obj_hl_type);
+								sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_obj_icguard_off);
+								struct sljit_jump *havePropGuard = sljit_emit_cmp(C, SLJIT_SIG_GREATER | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0);
+								sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_obj_clipguard_off);
+								sljit_set_label(havePropGuard, sljit_emit_label(C));
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_SIG_LESS_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0);
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R2), offsetof(WholePropWay, guardKey));
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_obj_jithdr_off);
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+								sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R2), offsetof(WholePropWay, slotOrCode));
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), offsetof(Avm2ObjJitHdr, slotLen));
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), OFF_HDR_SLOT_TAGS);
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+								sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 2);
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_LESS_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, AVM2_TAG_NULL);
+								struct sljit_jump *primitive = sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, AVM2_TAG_OBJ);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), OFF_HDR_SLOT_OBJS);
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), SLJIT_POINTER_SHIFT);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_R1), (sljit_sw)dst * sizeof(void*), SLJIT_R0, 0);
+								sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_IMM, AVM2_TAG_OBJ);
+								sljit_emit_fset64(C, SLJIT_FR0, 0.0);
+								struct sljit_jump *store = sljit_emit_jump(C, SLJIT_JUMP);
+								sljit_set_label(primitive, sljit_emit_label(C));
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), OFF_HDR_SLOT_NUMS);
+								jColdPG[nColdPG++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+								sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 3);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_R1), (sljit_sw)dst * sizeof(void*), SLJIT_IMM, 0);
+								sljit_set_label(store, sljit_emit_label(C));
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+								sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R1), (sljit_sw)dst * 4, SLJIT_R0, 0);
+								sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+								sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R1), (sljit_sw)dst * 8, SLJIT_FR0, 0);
+								sljit_emit_op2(C, SLJIT_ADD32, SLJIT_MEM1(SLJIT_S0), OFF_CTX_FIELD_HITS, SLJIT_MEM1(SLJIT_S0), OFF_CTX_FIELD_HITS, SLJIT_IMM, 1);
+								jDoneFixed = sljit_emit_jump(C, SLJIT_JUMP);
+								sljit_set_label(other, sljit_emit_label(C));
+							}
 
 							if (cCode == 8 || cCode == 9) {
 								/* Fast inline MovieClip currentFrame (8) / totalFrames (9) */
@@ -3934,6 +4972,7 @@ static SljitMethodFn compile_reg_method(
 				trapPropJmps[nPropJ++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
 				if (op == ROP_PROP_GET_I) reload_pin_i_if(C, &pm, dst);
 				reload_pinned_floats(C, &pm);
+				if (jDoneFixed) sljit_set_label(jDoneFixed, sljit_emit_label(C));
 				if (jDonePG) sljit_set_label(jDonePG, sljit_emit_label(C));
 				break;
 			}
@@ -4083,6 +5122,129 @@ static SljitMethodFn compile_reg_method(
 
 			case ROP_LATE_GET_V:
 			case ROP_LATE_SET_V: {
+				/* Inline SLJIT machine-code fast-path for `Vector.<Number>`, `Vector.<uint>`, and `Vector.<int>`
+				 * using ONLY R0..R2 and FR0..FR1 (zero C calls, zero XMM register spills on hit!). */
+				int recvVL = (a >> 16) & 0xFFFF;
+				int keyVL  = a & 0xFFFF;
+				struct sljit_jump *jColdLV[24];
+				int nColdLV = 0;
+				struct sljit_jump *jDoneLV1 = NULL, *jDoneLV2 = NULL, *jDoneObj = NULL;
+
+				if (g_swf_vec_hl_type != NULL && g_vec_fastkind_off >= 0) {
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+					jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_MEM1(SLJIT_R0), (sljit_sw)recvVL * 4, SLJIT_IMM, AVM2_TAG_OBJ);
+					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)keyVL * 4);
+					sljit_emit_op2(C, SLJIT_SUB32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, AVM2_TAG_INT);
+					jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_GREATER | SLJIT_32), SLJIT_R2, 0, SLJIT_IMM, 1);
+
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)recvVL * (sljit_sw)sizeof(void*));
+					jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+					jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_IMM, (sljit_sw)(uintptr_t)g_swf_vec_hl_type);
+
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+					sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)keyVL * 8);
+					sljit_emit_fop1(C, SLJIT_CONV_S32_FROM_F64, SLJIT_R2, 0, SLJIT_FR0, 0);
+					sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR1, 0, SLJIT_R2, 0);
+					jColdLV[nColdLV++] = sljit_emit_fcmp(C, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
+
+					sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_vec_fastkind_off);
+					if (op == ROP_LATE_GET_V) {
+						/* Only a real SwfAvm2Object can skip Dynamic unboxing. Leave
+						 * primitives, nulls, non-object storage and range errors to C. */
+						struct sljit_jump *numeric = sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_vec_objitems_off);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_IMM, (sljit_sw)(uintptr_t)g_arr_dyn_type);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_arr_dyn_inner_off);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_IMM, (sljit_sw)(uintptr_t)g_arr_obj_type);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), g_arr_obj_len_off);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_arr_obj_arr_off);
+						sljit_emit_op2(C, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, sizeof(varray));
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), SLJIT_POINTER_SHIFT);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_IMM, (sljit_sw)(uintptr_t)g_swf_obj_hl_type);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * sizeof(void*), SLJIT_R1, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 4, SLJIT_IMM, AVM2_TAG_OBJ);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+						sljit_emit_fset64(C, SLJIT_FR0, 0.0);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8, SLJIT_FR0, 0);
+						sljit_emit_op2(C, SLJIT_ADD32, SLJIT_MEM1(SLJIT_S0), OFF_CTX_FIELD_HITS, SLJIT_MEM1(SLJIT_S0), OFF_CTX_FIELD_HITS, SLJIT_IMM, 1);
+						jDoneObj = sljit_emit_jump(C, SLJIT_JUMP);
+						sljit_set_label(numeric, sljit_emit_label(C));
+						/* vecFastKind >= 2: Vector.<Number> (2) or Vector.<uint> (3) -> floatItems[idx] as AVM2_TAG_FLOAT */
+						struct sljit_jump *jNotFltG = sljit_emit_cmp(C, (SLJIT_SIG_LESS | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 2);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_vec_fltitems_off);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), g_arr_f64_len_off);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_arr_f64_bytes_off);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 3);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 4, SLJIT_IMM, AVM2_TAG_FLOAT);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8, SLJIT_FR0, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * (sljit_sw)sizeof(void*), SLJIT_IMM, 0);
+						jDoneLV1 = sljit_emit_jump(C, SLJIT_JUMP);
+
+						/* vecFastKind == 1: Vector.<int> -> intItems[idx] as AVM2_TAG_INT */
+						sljit_set_label(jNotFltG, sljit_emit_label(C));
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_vec_intitems_off);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), g_arr_i32_len_off);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_arr_i32_bytes_off);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 2);
+						sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, SLJIT_R0, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 4, SLJIT_IMM, AVM2_TAG_INT);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8, SLJIT_FR0, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * (sljit_sw)sizeof(void*), SLJIT_IMM, 0);
+						jDoneLV2 = sljit_emit_jump(C, SLJIT_JUMP);
+					} else {
+						/* ROP_LATE_SET_V: dst is valV */
+						struct sljit_jump *jNotFltS = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 2);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 4);
+						sljit_emit_op2(C, SLJIT_SUB32, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, AVM2_TAG_INT);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_GREATER | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_vec_fltitems_off);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), g_arr_f64_len_off);
+						sljit_emit_op1(C, SLJIT_MOV32_U8, SLJIT_MEM1(SLJIT_R1), g_vec_dirty_off, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), g_arr_f64_bytes_off);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 3, SLJIT_FR0, 0);
+						jDoneLV1 = sljit_emit_jump(C, SLJIT_JUMP);
+
+						/* vecFastKind == 1: Vector.<int> with AVM2_TAG_INT value */
+						sljit_set_label(jNotFltS, sljit_emit_label(C));
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 4, SLJIT_IMM, AVM2_TAG_INT);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_NUM);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 8);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_vec_intitems_off);
+						jColdLV[nColdLV++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), g_arr_i32_len_off);
+						sljit_emit_op1(C, SLJIT_MOV32_U8, SLJIT_MEM1(SLJIT_R1), g_vec_dirty_off, SLJIT_IMM, 1);
+						sljit_emit_fop1(C, SLJIT_CONV_S32_FROM_F64, SLJIT_R1, 0, SLJIT_FR0, 0);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), g_arr_i32_bytes_off);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 2, SLJIT_R1, 0);
+						jDoneLV2 = sljit_emit_jump(C, SLJIT_JUMP);
+					}
+				}
+
+				struct sljit_label *lColdLV = sljit_emit_label(C);
+				for (int li = 0; li < nColdLV; li++) sljit_set_label(jColdLV[li], lColdLV);
+
 				void *fnAddr = (op == ROP_LATE_GET_V) ? (void*)SLJIT_FUNC_ADDR(helper_late_get) : (void*)SLJIT_FUNC_ADDR(helper_late_set);
 				spill_pinned_floats(C, &pm);
 				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_VM_STATE);
@@ -4097,6 +5259,187 @@ static SljitMethodFn compile_reg_method(
 				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_R0), 0);
 				trapPropJmps[nPropJ++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
 				reload_pinned_floats(C, &pm);
+
+				struct sljit_label *lDoneLV = sljit_emit_label(C);
+				if (jDoneObj) sljit_set_label(jDoneObj, lDoneLV);
+				if (jDoneLV1) sljit_set_label(jDoneLV1, lDoneLV);
+				if (jDoneLV2) sljit_set_label(jDoneLV2, lDoneLV);
+				break;
+			}
+
+			case ROP_LATE_GET_IF:
+			case ROP_LATE_GET_II:
+			case ROP_LATE_SET_IF:
+			case ROP_LATE_SET_II: {
+				int recvVT = (a >> 16) & 0xFFFF;
+				int idxIT  = a & 0xFFFF;
+				int knownVK = (bc >> 28) & 3;
+				int siteIdxLT = bc & 0xFFFF;
+				struct sljit_jump *jColdLT[8];
+				int nColdLT = 0;
+				struct sljit_jump *jDoneLT1 = NULL, *jDoneLT2 = NULL;
+				int lvSlot = (recvVT == leafVecV[0]) ? 0 : ((recvVT == leafVecV[1]) ? 1 : -1);
+
+				if (lvSlot >= 0 && ((leafVecK[lvSlot] == 2 && (op == ROP_LATE_GET_IF || op == ROP_LATE_SET_IF))
+					|| (leafVecK[lvSlot] == 1 && (op == ROP_LATE_GET_II || op == ROP_LATE_SET_II)))) {
+					sljit_sw spOff = (lvSlot == 0) ? 16 : 24;
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), spOff);
+					jColdLT[nColdLT++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+					load_vi(C, &pm, SLJIT_R2, idxIT);
+					int lenOffLV = (leafVecK[lvSlot] == 2) ? g_arr_f64_len_off : g_arr_i32_len_off;
+					int bytesOffLV = (leafVecK[lvSlot] == 2) ? g_arr_f64_bytes_off : g_arr_i32_bytes_off;
+					jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), lenOffLV);
+					if (op == ROP_LATE_GET_IF) {
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), bytesOffLV);
+						int hwDstF = find_pin_f(&pm, dst);
+						if (hwDstF >= 0) {
+							sljit_emit_fop1(C, SLJIT_MOV_F64, hwDstF, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 3);
+						} else {
+							sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 3);
+							store_vf(C, &pm, dst, SLJIT_FR0);
+						}
+					} else if (op == ROP_LATE_SET_IF) {
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), bytesOffLV);
+						int hwSrcF = find_pin_f(&pm, dst);
+						if (hwSrcF >= 0) {
+							sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 3, hwSrcF, 0);
+						} else {
+							load_vf(C, &pm, SLJIT_FR0, dst);
+							sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 3, SLJIT_FR0, 0);
+						}
+					} else if (op == ROP_LATE_GET_II) {
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), bytesOffLV);
+						int hwDstI = find_pin_i(&pm, dst);
+						if (hwDstI >= 0) {
+							sljit_emit_op1(C, SLJIT_MOV32, hwDstI, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 2);
+						} else {
+							sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 2);
+							store_vi(C, &pm, dst, SLJIT_R0);
+						}
+					} else {
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), bytesOffLV);
+						load_vi(C, &pm, SLJIT_R1, dst);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 2, SLJIT_R1, 0);
+					}
+					jDoneLT1 = sljit_emit_jump(C, SLJIT_JUMP);
+				} else if (g_swf_vec_hl_type != NULL && g_vec_fastkind_off >= 0) {
+					if (knownVK == 0) {
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+						jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_MEM1(SLJIT_R0), (sljit_sw)recvVT * 4, SLJIT_IMM, AVM2_TAG_OBJ);
+					}
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+					sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)recvVT * (sljit_sw)sizeof(void*));
+					jColdLT[nColdLT++] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+					if (knownVK == 0) {
+						jColdLT[nColdLT++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_IMM, (sljit_sw)(uintptr_t)g_swf_vec_hl_type);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_vec_fastkind_off);
+					}
+					load_vi(C, &pm, SLJIT_R2, idxIT);
+
+					if (op == ROP_LATE_GET_IF) {
+						if (knownVK == 1) jColdLT[nColdLT++] = sljit_emit_jump(C, SLJIT_JUMP);
+						else if (knownVK == 0) jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_SIG_LESS | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 2);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_vec_fltitems_off);
+						jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), g_arr_f64_len_off);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_arr_f64_bytes_off);
+						int hwDstF = find_pin_f(&pm, dst);
+						if (hwDstF >= 0) {
+							sljit_emit_fop1(C, SLJIT_MOV_F64, hwDstF, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 3);
+						} else {
+							sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 3);
+							store_vf(C, &pm, dst, SLJIT_FR0);
+						}
+						jDoneLT1 = sljit_emit_jump(C, SLJIT_JUMP);
+					} else if (op == ROP_LATE_GET_II) {
+						if (knownVK >= 2) jColdLT[nColdLT++] = sljit_emit_jump(C, SLJIT_JUMP);
+						else if (knownVK == 0) jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_vec_intitems_off);
+						jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), g_arr_i32_len_off);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), g_arr_i32_bytes_off);
+						int hwDstI = find_pin_i(&pm, dst);
+						if (hwDstI >= 0) {
+							sljit_emit_op1(C, SLJIT_MOV32, hwDstI, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 2);
+						} else {
+							sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R2), 2);
+							store_vi(C, &pm, dst, SLJIT_R0);
+						}
+						jDoneLT1 = sljit_emit_jump(C, SLJIT_JUMP);
+					} else if (op == ROP_LATE_SET_IF) {
+						if (knownVK != 0 && knownVK != 2) jColdLT[nColdLT++] = sljit_emit_jump(C, SLJIT_JUMP);
+						else if (knownVK == 0) jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 2);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_vec_fltitems_off);
+						jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), g_arr_f64_len_off);
+						sljit_emit_op1(C, SLJIT_MOV32_U8, SLJIT_MEM1(SLJIT_R1), g_vec_dirty_off, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), g_arr_f64_bytes_off);
+						int hwSrcF = find_pin_f(&pm, dst);
+						if (hwSrcF >= 0) {
+							sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3, hwSrcF, 0);
+						} else {
+							load_vf(C, &pm, SLJIT_FR0, dst);
+							sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3, SLJIT_FR0, 0);
+						}
+						jDoneLT1 = sljit_emit_jump(C, SLJIT_JUMP);
+					} else { /* ROP_LATE_SET_II */
+						if (knownVK == 3) jColdLT[nColdLT++] = sljit_emit_jump(C, SLJIT_JUMP);
+						struct sljit_jump *jNotIntVecS = (knownVK == 2) ? sljit_emit_jump(C, SLJIT_JUMP)
+							: ((knownVK == 1) ? NULL : sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 1));
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_vec_intitems_off);
+						jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), g_arr_i32_len_off);
+						sljit_emit_op1(C, SLJIT_MOV32_U8, SLJIT_MEM1(SLJIT_R1), g_vec_dirty_off, SLJIT_IMM, 1);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), g_arr_i32_bytes_off);
+						load_vi(C, &pm, SLJIT_R1, dst);
+						sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 2, SLJIT_R1, 0);
+						jDoneLT1 = sljit_emit_jump(C, SLJIT_JUMP);
+
+						if (jNotIntVecS) sljit_set_label(jNotIntVecS, sljit_emit_label(C));
+						if (knownVK == 0) jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_R0, 0, SLJIT_IMM, 2);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), g_vec_fltitems_off);
+						jColdLT[nColdLT++] = sljit_emit_cmp(C, (SLJIT_GREATER_EQUAL | SLJIT_32), SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), g_arr_f64_len_off);
+						sljit_emit_op1(C, SLJIT_MOV32_U8, SLJIT_MEM1(SLJIT_R1), g_vec_dirty_off, SLJIT_IMM, 1);
+						load_vi(C, &pm, SLJIT_R1, dst);
+						sljit_emit_fop1(C, SLJIT_CONV_F64_FROM_S32, SLJIT_FR0, 0, SLJIT_R1, 0);
+						sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+						sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), g_arr_f64_bytes_off);
+						sljit_emit_fop1(C, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 3, SLJIT_FR0, 0);
+						jDoneLT2 = sljit_emit_jump(C, SLJIT_JUMP);
+					}
+				}
+
+				struct sljit_label *lColdLT = sljit_emit_label(C);
+				for (int ti = 0; ti < nColdLT; ti++) sljit_set_label(jColdLT[ti], lColdLT);
+
+				spill_pin_i_if(C, &pm, idxIT);
+				if (op == ROP_LATE_SET_II) spill_pin_i_if(C, &pm, dst);
+				spill_pinned_floats(C, &pm);
+				void *fnTyped = (op == ROP_LATE_GET_IF) ? (void*)SLJIT_FUNC_ADDR(helper_late_get_if)
+					: ((op == ROP_LATE_GET_II) ? (void*)SLJIT_FUNC_ADDR(helper_late_get_ii)
+					: ((op == ROP_LATE_SET_IF) ? (void*)SLJIT_FUNC_ADDR(helper_late_set_if)
+					: (void*)SLJIT_FUNC_ADDR(helper_late_set_ii)));
+				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_VM_STATE);
+				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), 0, SLJIT_S1, 0);
+				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_S0, 0);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, (((sljit_sw)methodId & 0xFFFF) << 16) | (dst & 0xFFFF));
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, a);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, siteIdxLT);
+				sljit_emit_icall(C, SLJIT_CALL, SLJIT_ARGS4(W, P, W, W, W), SLJIT_IMM, (sljit_sw)fnTyped);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R1, 0, SLJIT_RETURN_REG, 0);
+				sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_VM_STATE);
+				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_R0), 0);
+				trapPropJmps[nPropJ++] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+				if (op == ROP_LATE_GET_II) reload_pin_i_if(C, &pm, dst);
+				reload_pinned_floats(C, &pm);
+
+				struct sljit_label *lDoneLT = sljit_emit_label(C);
+				if (jDoneLT1) sljit_set_label(jDoneLT1, lDoneLT);
+				if (jDoneLT2) sljit_set_label(jDoneLT2, lDoneLT);
 				break;
 			}
 
@@ -4436,17 +5779,40 @@ static SljitMethodFn compile_reg_method(
 			default:
 				/* Unsupported RegOp -> abort compilation cleanly so RegIR fallback runs */
 				sljit_free_compiler(C);
-				free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes);
+				free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes);
 				free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps);
 				return NULL;
 		}
+		if ((leafVecV[0] >= 0 || leafVecV[1] >= 0)
+			&& (op == ROP_CONST_VAL || op == ROP_MOV_V || op == ROP_BOX_O || op == ROP_COERCE_O
+				|| op == ROP_GET_SLOT_V || op == ROP_PROP_GET_V || op == ROP_LATE_GET_V || op == ROP_LEX_GET_V
+				|| op == ROP_AS_TYPE || op == ROP_COERCE_TYPE)
+			&& (dst == leafVecV[0] || dst == leafVecV[1])) {
+			int lvs = (dst == leafVecV[0]) ? 0 : 1;
+			sljit_sw spOff = (lvs == 0) ? 16 : 24;
+			struct sljit_jump *jSkipLV[4];
+			sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spOff, SLJIT_IMM, 0);
+			sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_TAG);
+			jSkipLV[0] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * 4, SLJIT_IMM, AVM2_TAG_OBJ);
+			sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), OFF_CTX_RV_OBJ);
+			sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), (sljit_sw)dst * (sljit_sw)sizeof(void*));
+			jSkipLV[1] = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
+			jSkipLV[2] = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_IMM, (sljit_sw)(uintptr_t)g_swf_vec_hl_type);
+			jSkipLV[3] = sljit_emit_cmp(C, (SLJIT_NOT_EQUAL | SLJIT_32), SLJIT_MEM1(SLJIT_R1), g_vec_fastkind_off, SLJIT_IMM, leafVecK[lvs]);
+			if (leafVecW[lvs])
+				sljit_emit_op1(C, SLJIT_MOV32_U8, SLJIT_MEM1(SLJIT_R1), g_vec_dirty_off, SLJIT_IMM, 1);
+			sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), leafVecK[lvs] == 2 ? g_vec_fltitems_off : g_vec_intitems_off);
+			sljit_emit_op1(C, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), spOff, SLJIT_R1, 0);
+			struct sljit_label *lSkipLV = sljit_emit_label(C);
+			for (int k = 0; k < 4; k++) sljit_set_label(jSkipLV[k], lSkipLV);
+		}
 		if (bbHasConst && op != ROP_CONST_I) {
-			if (op == ROP_CALL_SELF || op == ROP_CALL_OBJ || op == ROP_CALL_CLOSURE || op >= ROP_CONST_VAL) {
+			if (op == ROP_CALL_SELF || op == ROP_CALL_OBJ || op == ROP_CALL_CLOSURE || (op >= ROP_CONST_VAL && op <= ROP_RET_V) || (op >= ROP_LATE_GET_IF && op <= ROP_LATE_SET_II)) {
 				memset(bbHasConst, 0, (size_t)nI);
 			} else if (dst >= 0 && dst < nI) {
 				switch (op) {
 					case ROP_MOV_I: case ROP_F2I:
-					case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I:
+					case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I: case ROP_MOD_I:
 					case ROP_NEG_I: case ROP_INCR_I: case ROP_DECR_I:
 					case ROP_SHL_I: case ROP_SHR_I: case ROP_USHR_I:
 					case ROP_AND_I: case ROP_OR_I: case ROP_XOR_I:
@@ -4470,7 +5836,7 @@ static SljitMethodFn compile_reg_method(
 			case ROP_SET_OBJ_SLOT_I: case ROP_SET_OBJ_SLOT_F: case ROP_SET_OBJ_SLOT_O:
 				/* Handled inline above */
 				break;
-			case ROP_NOP: case ROP_LABEL: case ROP_GAS_CHARGE:
+			case ROP_NOP: case ROP_LABEL: case ROP_GAS_CHARGE: case ROP_CHECK_NONNULL_P:
 			case ROP_MOPS_SI8: case ROP_MOPS_SI16: case ROP_MOPS_SI32:
 			case ROP_MOPS_SF32: case ROP_MOPS_SF64:
 			case ROP_VEC_SET_I: case ROP_VEC_SET_F:
@@ -4479,9 +5845,10 @@ static SljitMethodFn compile_reg_method(
 			case ROP_RET_VOID: case ROP_RET_I: case ROP_RET_F: case ROP_RET_O: case ROP_RET_V:
 			case ROP_CONST_VAL: case ROP_MOV_V:
 			case ROP_BOX_I: case ROP_BOX_F: case ROP_BOX_O: case ROP_COERCE_O:
+			case ROP_LATE_GET_V:
 				break;
 			case ROP_CONST_I: case ROP_MOV_I: case ROP_F2I:
-			case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I:
+			case ROP_ADD_I: case ROP_SUB_I: case ROP_MUL_I: case ROP_MOD_I:
 			case ROP_AND_I: case ROP_OR_I: case ROP_XOR_I:
 			case ROP_SHL_I: case ROP_SHR_I: case ROP_USHR_I:
 			case ROP_NEG_I: case ROP_INCR_I: case ROP_DECR_I:
@@ -4489,14 +5856,14 @@ static SljitMethodFn compile_reg_method(
 			case ROP_SIGN1_I: case ROP_SIGN8_I: case ROP_SIGN16_I:
 			case ROP_CMP_I: case ROP_CMP_F: case ROP_CMP_P:
 			case ROP_MOPS_LI8: case ROP_MOPS_LI16: case ROP_MOPS_LI32:
-			case ROP_VEC_LEN: case ROP_VEC_GET_I: case ROP_ARR_GET_I:
+			case ROP_VEC_LEN: case ROP_VEC_GET_I: case ROP_ARR_GET_I: case ROP_LATE_GET_II:
 				bb_invalidate_vi(&bsc, dst);
 				break;
 			case ROP_CONST_F: case ROP_MOV_F: case ROP_I2F: case ROP_U2F:
 			case ROP_ADD_F: case ROP_SUB_F: case ROP_MUL_F: case ROP_DIV_F: case ROP_MOD_F:
 			case ROP_NEG_F: case ROP_MATH_ABS_F: case ROP_MATH_MIN_F: case ROP_MATH_MAX_F:
 			case ROP_MATH_UNARY_F: case ROP_MATH_BINARY_F:
-			case ROP_MOPS_LF32: case ROP_MOPS_LF64: case ROP_VEC_GET_F:
+			case ROP_MOPS_LF32: case ROP_MOPS_LF64: case ROP_VEC_GET_F: case ROP_LATE_GET_IF:
 				bb_invalidate_vf(&bsc, dst);
 				break;
 			case ROP_CONST_NULL: case ROP_MOV_P: case ROP_CONST_OBJ:
@@ -4573,7 +5940,7 @@ static SljitMethodFn compile_reg_method(
 	if (outSize) *outSize = sljit_get_generated_code_size(C);
 	sljit_free_compiler(C);
 
-	free(mCode); free(isTarget); free(pureBbImm); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes);
+	free(mCode); free(isTarget); free(pureBbImm); free(constPinIdxF); free(leafObjDom0); free(leafObjDom1); free(bbHasConst); free(bbConstVal); free(pcLabels); free(fixes);
 	free(trapGasJmps); free(trapMopsJmps); free(trapVNullJmps); free(trapVOobJmps); free(trapPropJmps);
 	return (SljitMethodFn)execCode;
 }
@@ -4585,7 +5952,7 @@ static SljitMethodFn compile_reg_method(
 HL_PRIM vbyte* HL_NAME(arch_name)(void) {
 	/* Keep the existing primitive signature for projects with older HL/C archives. */
 	const char *arch = sljit_get_platform_name();
-	static const char wholeAbi[] = " | whole-abi=2";
+	static const char wholeAbi[] = " | whole-abi=3";
 	size_t archLen = strlen(arch);
 	char name[128];
 	if (archLen + sizeof(wholeAbi) > sizeof(name)) return (vbyte*)arch;
@@ -4643,7 +6010,12 @@ HL_PRIM bool HL_NAME(compile_method)(
 	int opCount      = hdr[8];
 	m->numPtrRegs    = hdr[9];
 	m->methodNameId  = hdr[10];
-	m->writesAnySlot = hdr[11];
+	/* Older HL bytecode ends the method header at the writesAnySlot flag. */
+	const bool hasLocalCounts = (hdr[11] & 0x40000000) != 0;
+	m->writesAnySlot = hdr[11] & 1;
+	m->numLocalIntRegs   = hasLocalCounts ? hdr[12] : m->numIntRegs;
+	m->numLocalFloatRegs = hasLocalCounts ? hdr[13] : m->numFloatRegs;
+	m->numLocalPtrRegs   = hasLocalCounts ? hdr[14] : m->numPtrRegs;
 
 	if (m->paramCount > 0 && paramKindsPtr) {
 		const int32_t *pkIn = (const int32_t*)paramKindsPtr;
@@ -4691,9 +6063,14 @@ HL_PRIM bool HL_NAME(compile_method)(
 }
 
 #define TLS_CTX_STACK_CAP 16
-static _Thread_local Avm2SljitCtx tls_sljit_ctx_stack[TLS_CTX_STACK_CAP];
-static _Thread_local int tls_sljit_depth = 0;
-static _Thread_local Avm2SljitCtx *tls_active_ctx = NULL;
+#if defined(_MSC_VER)
+#define AVM2_TLS __declspec(thread)
+#else
+#define AVM2_TLS _Thread_local
+#endif
+static AVM2_TLS Avm2SljitCtx tls_sljit_ctx_stack[TLS_CTX_STACK_CAP];
+static AVM2_TLS int tls_sljit_depth = 0;
+static AVM2_TLS Avm2SljitCtx *tls_active_ctx = NULL;
 
 static void clear_freed_vtable_from_active_ics(int freedVt) {
 	for (Avm2SljitBundle *ob = g_active_bundles_head; ob != NULL; ob = ob->nextBundle) {
@@ -4875,10 +6252,10 @@ HL_PRIM int HL_NAME(invoke_bundle)(
 	ctx->vec1Ptr      = (uint8_t*)vec1Ptr;
 	ctx->hostClosure  = hostFn;
 
-	if (m->numIntRegs > 0)
-		memset(ctx->ri, 0, (size_t)m->numIntRegs * sizeof(int32_t));
-	if (m->numFloatRegs > 0)
-		memset(ctx->rf, 0, (size_t)m->numFloatRegs * sizeof(double));
+	if (m->numLocalIntRegs > 0)
+		memset(ctx->ri, 0, (size_t)m->numLocalIntRegs * sizeof(int32_t));
+	if (m->numLocalFloatRegs > 0)
+		memset(ctx->rf, 0, (size_t)m->numLocalFloatRegs * sizeof(double));
 	if (m->numPtrRegs > 0)
 		memset(ctx->rp, 0, (size_t)m->numPtrRegs * sizeof(void*));
 
@@ -4969,8 +6346,8 @@ HL_PRIM int HL_NAME(invoke_bundle_obj)(
 		}
 	}
 
-	for (int z = pI; z < m->numIntRegs; z++) ctx->poolI[z] = 0;
-	for (int z = pF; z < m->numFloatRegs; z++) ctx->poolF[z] = 0.0;
+	for (int z = pI; z < m->numLocalIntRegs; z++) ctx->poolI[z] = 0;
+	for (int z = pF; z < m->numLocalFloatRegs; z++) ctx->poolF[z] = 0.0;
 	for (int z = pP; z < m->numPtrRegs; z++) ctx->poolP[z] = NULL;
 
 	Avm2SljitCtx *prevActive = tls_active_ctx;
@@ -5093,8 +6470,8 @@ HL_PRIM int HL_NAME(invoke_pic_fast)(
 		}
 	}
 
-	for (int z = pI; z < m->numIntRegs; z++) ctx->poolI[z] = 0;
-	for (int z = pF; z < m->numFloatRegs; z++) ctx->poolF[z] = 0.0;
+	for (int z = pI; z < m->numLocalIntRegs; z++) ctx->poolI[z] = 0;
+	for (int z = pF; z < m->numLocalFloatRegs; z++) ctx->poolF[z] = 0.0;
 	for (int z = pP; z < m->numPtrRegs; z++) ctx->poolP[z] = NULL;
 
 	*(int32_t*)(vmStatePtr + 4) = (flags >> 8) & 0xFF;
@@ -5252,8 +6629,8 @@ HL_PRIM int HL_NAME(invoke_closure_fast)(
 		oHdr->dirtyFlag = 0;
 	}
 
-	for (int z = pI; z < m->numIntRegs; z++) ctx->poolI[z] = 0;
-	for (int z = pF; z < m->numFloatRegs; z++) ctx->poolF[z] = 0.0;
+	for (int z = pI; z < m->numLocalIntRegs; z++) ctx->poolI[z] = 0;
+	for (int z = pF; z < m->numLocalFloatRegs; z++) ctx->poolF[z] = 0.0;
 	for (int z = pP; z < m->numPtrRegs; z++) ctx->poolP[z] = NULL;
 
 	*(int32_t*)(vmStatePtr + 8) = 0;
@@ -5420,8 +6797,8 @@ HL_PRIM int HL_NAME(invoke_activation_fast)(
 		oHdr->dirtyFlag = 0;
 	}
 
-	for (int z = pI; z < m->numIntRegs; z++) ctx->poolI[z] = 0;
-	for (int z = pF; z < m->numFloatRegs; z++) ctx->poolF[z] = 0.0;
+	for (int z = pI; z < m->numLocalIntRegs; z++) ctx->poolI[z] = 0;
+	for (int z = pF; z < m->numLocalFloatRegs; z++) ctx->poolF[z] = 0.0;
 	for (int z = pP; z < m->numPtrRegs; z++) ctx->poolP[z] = NULL;
 
 	*(int32_t*)(vmStatePtr + 8) = 0;

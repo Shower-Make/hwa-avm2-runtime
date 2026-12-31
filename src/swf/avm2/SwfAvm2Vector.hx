@@ -72,6 +72,7 @@ class SwfAvm2Vector {
 	public final isUintVec:Bool;
 	public final isFloatVec:Bool;
 	public final isScalarNumericVec:Bool;
+	@:keep public final vecFastKind:Int;
 
 	/** Unboxed contiguous scalar backing buffers (`ArrayBytes_Int` & `ArrayBytes_Float` on HashLink). */
 	public final intItems:Array<Int> = [];
@@ -96,6 +97,7 @@ class SwfAvm2Vector {
 		this.isUintVec = this.elementTypeCode == SwfAvm2Value.TYPE_UINT;
 		this.isFloatVec = this.elementTypeCode == SwfAvm2Value.TYPE_NUMBER;
 		this.isScalarNumericVec = this.isIntVec || this.isUintVec || this.isFloatVec;
+		this.vecFastKind = this.isIntVec ? 1 : (this.isFloatVec ? 2 : (this.isUintVec ? 3 : 0));
 		this.fullTypeName = '__AS3__.vec.Vector.<${this.elementTypeName}>';
 		if (initialLength > 0)
 			setLengthInternal(initialLength);

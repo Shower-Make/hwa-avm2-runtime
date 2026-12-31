@@ -55,10 +55,11 @@ HL_PRIM void HL_NAME(fill_obj_hdr_ext)(
  *  [11]= SwfAvm2XmlList sample (optional)
  *  [12..19] = typeof strings: "undefined", "object", "boolean", "number", "string", "function", "xml", ""
  *  [20] = AbcClassInfo
+ *  [21] = SwfAvm2Dictionary
  */
 HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	if (g_whole_calibrated) return true;
-	if (samplePack == NULL || samplePack->size < 21) return false;
+	if (samplePack == NULL || samplePack->size < 22) return false;
 	void **sp = hl_aptr(samplePack, void*);
 
 	vdynamic *sObj   = (vdynamic*)sp[0];
@@ -86,13 +87,19 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	g_obj_slottags_off = find_hl_field_offset(sObj, "slotTags");
 	g_obj_slotnums_off = find_hl_field_offset(sObj, "slotNums");
 	g_obj_slotobjs_off = find_hl_field_offset(sObj, "slotObjs");
-	g_obj_classinfo_off= find_hl_field_offset(sObj, "classInfo");
-	g_obj_isstatic_off = find_hl_field_offset(sObj, "isStaticContainer");
-	g_obj_isevent_off  = find_hl_field_offset(sObj, "isEventObject");
-	if (g_obj_icguard_off < 0 || g_obj_clipguard_off < 0 || g_obj_dirtygen_off < 0 || g_obj_clip_off < 0 || g_obj_uipeer_off < 0 ||
+	g_obj_classinfo_off   = find_hl_field_offset(sObj, "classInfo");
+	g_obj_classname_off   = find_hl_field_offset(sObj, "className");
+	g_obj_isstatic_off    = find_hl_field_offset(sObj, "isStaticContainer");
+	g_obj_isevent_off     = find_hl_field_offset(sObj, "isEventObject");
+	g_obj_runtime_off     = find_hl_field_offset(sObj, "runtime");
+	g_obj_disposed_off    = find_hl_field_offset(sObj, "disposed");
+	g_obj_sceneparent_off = find_hl_field_offset(sObj, "sceneParent");
+	g_obj_objid_off       = find_hl_field_offset(sObj, "objId");
+	if (g_obj_objid_off < 0 || g_obj_icguard_off < 0 || g_obj_clipguard_off < 0 || g_obj_dirtygen_off < 0 || g_obj_clip_off < 0 || g_obj_uipeer_off < 0 ||
 	    g_obj_shape_off < 0 || g_obj_dyntags_off < 0 || g_obj_dynnums_off < 0 || g_obj_dynobjs_off < 0 ||
 	    g_obj_slottags_off < 0 || g_obj_slotnums_off < 0 || g_obj_slotobjs_off < 0 ||
-	    g_obj_classinfo_off < 0 || g_obj_isstatic_off < 0 || g_obj_isevent_off < 0)
+	    g_obj_classinfo_off < 0 || g_obj_isstatic_off < 0 || g_obj_isevent_off < 0 ||
+	    g_obj_runtime_off < 0 || g_obj_disposed_off < 0 || g_obj_sceneparent_off < 0)
 		return false;
 
 	g_swf_rec_hl_type  = sRec->t;
@@ -105,6 +112,7 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	g_rec_write_off    = find_hl_field_offset(sRec, "write");
 	g_rec_icid_off     = find_hl_field_offset(sRec, "recordIcId");
 	g_rec_dirtygen_off = find_hl_field_offset(sRec, "dirtyGen");
+	g_rec_meta_off     = find_hl_field_offset(sRec, "_meta");
 	g_rec_gx_off       = find_hl_field_offset(sRec, "gx");
 	g_rec_gy_off       = find_hl_field_offset(sRec, "gy");
 	g_rec_gw_off       = find_hl_field_offset(sRec, "gw");
@@ -148,7 +156,11 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	g_clip_node_off    = find_hl_field_offset(sClip, "node");
 	g_clip_curframe_off= find_hl_field_offset(sClip, "currentFrame");
 	g_clip_frames_off  = find_hl_field_offset(sClip, "frames");
-	if (g_clip_node_off < 0 || g_clip_curframe_off < 0 || g_clip_frames_off < 0) return false;
+	g_clip_playing_off = find_hl_field_offset(sClip, "playing");
+	g_clip_parent_off  = find_hl_field_offset(sClip, "parentClip");
+	g_clip_avm2peer_off= find_hl_field_offset(sClip, "avm2Peer");
+	if (g_clip_node_off < 0 || g_clip_curframe_off < 0 || g_clip_frames_off < 0 ||
+	    g_clip_playing_off < 0 || g_clip_parent_off < 0 || g_clip_avm2peer_off < 0) return false;
 
 	g_mem_node_hl_type = sNode->t;
 	g_node_x_off       = find_hl_field_offset(sNode, "_x");
@@ -190,8 +202,11 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	g_vec_objitems_off = find_hl_field_offset(sVec, "_objItems");
 	g_vec_dirty_off    = find_hl_field_offset(sVec, "_boxedDirty");
 	g_vec_fixed_off    = find_hl_field_offset(sVec, "fixed");
+	g_vec_fastkind_off = find_hl_field_offset(sVec, "vecFastKind");
+	g_vec_typecode_off = find_hl_field_offset(sVec, "elementTypeCode");
 	if (g_vec_isint_off < 0 || g_vec_isnum_off < 0 || g_vec_isuint_off < 0 ||
-	    g_vec_intitems_off < 0 || g_vec_fltitems_off < 0 || g_vec_objitems_off < 0 || g_vec_dirty_off < 0)
+	    g_vec_intitems_off < 0 || g_vec_fltitems_off < 0 || g_vec_objitems_off < 0 ||
+	    g_vec_dirty_off < 0 || g_vec_fastkind_off < 0 || g_vec_typecode_off < 0)
 		return false;
 
 	vdynamic *innerF64 = *(vdynamic**)((uint8_t*)sVec + g_vec_fltitems_off);
@@ -218,6 +233,24 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	g_cls_issealed_off   = find_hl_field_offset(sCls, "isSealed");
 	if (g_cls_maxslot_off < 0 || g_cls_slotnames_off < 0 || g_cls_slotcodes_off < 0 ||
 	    g_cls_hasgetters_off < 0 || g_cls_hassetters_off < 0 || g_cls_issealed_off < 0)
+		return false;
+
+	vdynamic *sDict = (vdynamic*)sp[21];
+	if (!sDict) return false;
+	g_swf_dict_hl_type  = sDict->t;
+	g_dict_keys_off     = find_hl_field_offset(sDict, "keysList");
+	g_dict_vtags_off    = find_hl_field_offset(sDict, "valTags");
+	g_dict_vnums_off    = find_hl_field_offset(sDict, "valNums");
+	g_dict_vobjs_off    = find_hl_field_offset(sDict, "valObjs");
+	g_dict_cap_off      = find_hl_field_offset(sDict, "cCap");
+	g_dict_mask_off     = find_hl_field_offset(sDict, "cMask");
+	g_dict_slots_off    = find_hl_field_offset(sDict, "cSlots");
+	g_dict_kinds_off    = find_hl_field_offset(sDict, "cKinds");
+	g_dict_hashes_off   = find_hl_field_offset(sDict, "cHashes");
+	g_dict_dirtygen_off = find_hl_field_offset(sDict, "dirtyGen");
+	if (g_dict_keys_off < 0 || g_dict_vtags_off < 0 || g_dict_vnums_off < 0 || g_dict_vobjs_off < 0 ||
+	    g_dict_cap_off < 0 || g_dict_mask_off < 0 || g_dict_slots_off < 0 || g_dict_kinds_off < 0 ||
+	    g_dict_hashes_off < 0 || g_dict_dirtygen_off < 0)
 		return false;
 
 	g_whole_calibrated = true;
@@ -511,17 +544,17 @@ HL_PRIM int HL_NAME(invoke_whole)(
 	Avm2ObjJitHdr *thisHdr = (Avm2ObjJitHdr*)thisHdrPtr;
 	int curTlsDepth = tls_sljit_depth;
 	int wDepth = *(int32_t*)(vmStatePtr + 108);
-	/* Match SwfAvm2Runtime's root buffer layout (WholeJIT ABI 2). */
-	enum { WHOLE_DEPTH = 16, WHOLE_ROOT_SLOTS = 8192, WHOLE_ROOT_STRIDE = WHOLE_ROOT_SLOTS * 2,
-		WHOLE_SIO_BASE = WHOLE_DEPTH * WHOLE_ROOT_STRIDE, WHOLE_SIO_STRIDE = 256 };
+	/* Match SwfAvm2Runtime's root buffer layout (WholeJIT ABI 3, one array per depth). */
+	enum { WHOLE_DEPTH = 16, WHOLE_ROOT_SLOTS = REG_POOL_CAP, WHOLE_ROOT_STRIDE = WHOLE_ROOT_SLOTS * 2,
+		WHOLE_SIO_STRIDE = 256 };
 	if (curTlsDepth >= TLS_CTX_STACK_CAP || wDepth < 0 || wDepth >= WHOLE_DEPTH ||
-		wholeGcObjsArr->size < WHOLE_SIO_BASE + WHOLE_DEPTH * WHOLE_SIO_STRIDE) return -1;
+		wholeGcObjsArr->size < WHOLE_ROOT_STRIDE + WHOLE_SIO_STRIDE) return -1;
 	Avm2SljitCtx *ctx = &tls_sljit_ctx_stack[curTlsDepth];
 
 	void **gcBase = hl_aptr(wholeGcObjsArr, void*);
-	void **rpBase = gcBase + wDepth * WHOLE_ROOT_STRIDE;
+	void **sIoBase = gcBase;
+	void **rpBase = gcBase + WHOLE_SIO_STRIDE;
 	void **rvBase = rpBase + WHOLE_ROOT_SLOTS;
-	void **sIoBase= gcBase + WHOLE_SIO_BASE + wDepth * WHOLE_SIO_STRIDE;
 
 	const int32_t *aTags = ((const int32_t*)arenaTagsPtr) + argBase;
 	const double  *aNums = ((const double*)arenaNumsPtr) + argBase;

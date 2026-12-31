@@ -56,6 +56,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 
 	public var host(default, null):Null<ISwfAvm2Host>;
 	public var hostIsFiltered(default, null):Bool = false;
+	public var hasForeignClipPeer:Bool = false;
 	public var uiContext(default, null):Null<SwfAvm2UiContext> = null;
 	public final playback = new SwfAvm2Playback();
 	public final sensors = new SwfAvm2Sensors();
@@ -1008,9 +1009,12 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 
 		#if hl
 		var dispatchCls = boundSuper != null ? boundSuper : activeCls;
+		var probedMixedMod:Null<swf.avm2.jit.SwfMixedJit> = null;
+		var probedMixedSlot:Int = -2;
+		var skipMixedFallback:Bool = body.mixedHeat == -0x3FFFFFFF && dispatchCls != null && dispatchCls.mixedJitModule == null && body.lazyWholePlan == null;
 		var isCinitEntry = activeReceiver.isStaticContainer && dispatchCls != null
 			&& dispatchCls.cinitMethodIndex == methodIndex && dispatchCls.unitIndex == unitIndex;
-		if (jitEnabled && SwfAbcToHlJit.enableMixedJit && swf.avm2.jit.SwfMixedJit.enableRegions
+		if (!skipMixedFallback && jitEnabled && SwfAbcToHlJit.enableMixedJit && swf.avm2.jit.SwfMixedJit.enableRegions
 			&& !isCinitEntry && objectHostSlot < 0
 			&& (outerScopes == null || outerScopes.length == 0)) {
 			var wPlan:Null<swf.avm2.jit.SwfMixedJit.MixedPlan> = null;
@@ -1024,27 +1028,36 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 				var mMod = dispatchCls.mixedJitModule;
 				if (mMod != null) {
 					var mIdxSlot = mMod.bundle.getJitSlot(body.globalBodyId);
+					if (dispatchCls == activeCls) {
+						probedMixedMod = mMod;
+						probedMixedSlot = mIdxSlot;
+					}
 					if (mIdxSlot >= 0) {
 						var cand = mMod.plans[mIdxSlot];
 						if (cand.isStatic == activeReceiver.isStaticContainer) wPlan = cand;
 					}
 				}
 				if (wPlan == null) {
-					var isIinit = !activeReceiver.isStaticContainer
-						&& dispatchCls.iinitMethodIndex == methodIndex && dispatchCls.unitIndex == unitIndex;
 					if (body.lazyWholePlan != null) {
 						var lp:swf.avm2.jit.SwfMixedJit.MixedPlan = cast body.lazyWholePlan;
 						if (lp.isStatic == activeReceiver.isStaticContainer && lp.wholeCompiled != null && lp.wholeCompiled.cls == dispatchCls)
 							wPlan = lp;
-					}
-					if (wPlan == null && ++body.mixedHeat >= (!isLargeUnitM ? 2 : 8)) {
-						wPlan = swf.avm2.jit.SwfMixedJit.getOrCompileLazyWhole(module, dispatchCls, body, activeReceiver.isStaticContainer, isIinit);
+					} else if (body.mixedHeat >= 0 && ++body.mixedHeat >= (!isLargeUnitM ? 2 : 8)) {
+						var isIinit = !activeReceiver.isStaticContainer
+							&& dispatchCls.iinitMethodIndex == methodIndex && dispatchCls.unitIndex == unitIndex;
+						if ((host != null || activeReceiver.clip != null) && (isLargeUnitM || dispatchCls.hasFrameMethods)
+							&& !swf.avm2.jit.SwfMixedJit.isProfitableLazyClipEntry(body, isIinit)) {
+							body.mixedHeat = -0x3FFFFFFF;
+							skipMixedFallback = dispatchCls.mixedJitModule == null;
+						} else {
+							wPlan = swf.avm2.jit.SwfMixedJit.getOrCompileLazyWhole(module, dispatchCls, body, activeReceiver.isStaticContainer, isIinit);
+						}
 					}
 				}
 			} else if (unitIndex >= 0 && unitIndex < module.units.length) {
 				var uEnt = module.units[unitIndex];
 				if (uEnt != null) {
-					if (!uEnt.unitMixedCompiled && ((!isLargeUnitM && host == null) || ++body.mixedHeat >= 8))
+					if (!uEnt.unitMixedCompiled && ((!isLargeUnitM && host == null) || (body.mixedHeat >= 0 && ++body.mixedHeat >= 8)))
 						SwfAbcToHlJit.compileUnit(module, unitIndex);
 					if (uEnt.unitMixedJit != null) {
 						var uIdxSlot = uEnt.unitMixedJit.bundle.getJitSlot(body.globalBodyId);
@@ -1154,19 +1167,21 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 
 		#if hl
 		var mixed:Null<swf.avm2.jit.SwfMixedJit> = null;
-		if (jitEnabled && SwfAbcToHlJit.enableMixedJit && activeCls != null
+		if (!skipMixedFallback && jitEnabled && SwfAbcToHlJit.enableMixedJit && activeCls != null
 			&& (boundSuper == null || boundSuper == activeCls) && frame.outerScopes.length == 0) {
-			if (!activeCls.mixedCompiled) {
+			if (!activeCls.mixedCompiled && body.mixedHeat >= 0) {
 				var isLargeUnitF = (unitIndex >= 0 && unitIndex < module.units.length && module.units[unitIndex] != null && module.units[unitIndex].abc.functions.length > 256) || frameScriptQueue != null;
 				if (!isLargeUnitF && activeReceiver.clip == null && host == null) {
 					SwfAbcToHlJit.compileClassMixed(module, activeCls);
+					probedMixedSlot = -2;
 				} else if (!isLargeUnitF && !activeCls.hasFrameMethods && activeCls.totalTraitMethodCount() <= 64 && ++body.mixedHeat >= 16) {
 					SwfAbcToHlJit.compileClassMixed(module, activeCls);
+					probedMixedSlot = -2;
 				}
 			}
 			mixed = activeCls.mixedJitModule;
 		}
-		var mixedSlot = mixed == null ? -1 : mixed.bundle.getJitSlot(body.globalBodyId);
+		var mixedSlot = mixed == null ? -1 : (mixed == probedMixedMod && probedMixedSlot != -2 ? probedMixedSlot : mixed.bundle.getJitSlot(body.globalBodyId));
 		if (mixedSlot >= 0) {
 			var mPlan = mixed.plans[mixedSlot];
 			if (mPlan.isStatic != activeReceiver.isStaticContainer) {
@@ -1266,7 +1281,7 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	var wholeActiveDepth:Int = 0;
 	var wholeVmStates:Null<Array<HlBytes>> = null;
 	var wholeShadowMetas:Null<Array<HlBytes>> = null;
-	var wholeGcObjs:Null<NativeArray<Dynamic>> = null;
+	var wholeGcObjsByDepth:Null<Array<Null<NativeArray<Dynamic>>>> = null;
 	var wholeActiveGroups:Null<Array<Null<Array<swf.avm2.jit.SwfWholeJit.WholeMethodCompiled>>>> = null;
 	var wholeEntryFrames:Null<Array<Null<ArenaFrame>>> = null;
 	var wholeEntryArgEnds:Null<Array<Int>> = null;
@@ -1275,28 +1290,39 @@ class SwfAvm2Runtime implements ISwfTimelineRuntime {
 	var wholeBoundSlowFn:Null<(Int, Int, Int, Int) -> Int> = null;
 
 	inline function ensureWholeBuffers():Void {
-		if (wholeGcObjs == null)
+		if (wholeGcObjsByDepth == null)
 			initWholeBuffers();
 	}
 
 	public static inline var MAX_WHOLE_DEPTH:Int = 16;
-	// Mirror the root buffer layout in avm2_whole_prims.h (WholeJIT ABI 2).
+	// Mirror the root buffer layout in avm2_whole_prims.h (WholeJIT ABI 3).
 	public static inline var WHOLE_ROOT_SLOTS:Int = 8192;
 	public static inline var WHOLE_ROOT_STRIDE:Int = WHOLE_ROOT_SLOTS * 2;
-	public static inline var WHOLE_SIO_BASE:Int = MAX_WHOLE_DEPTH * WHOLE_ROOT_STRIDE;
 	public static inline var WHOLE_SIO_STRIDE:Int = 256;
+	public static inline var WHOLE_DEPTH_OBJ_CAP:Int = WHOLE_SIO_STRIDE + WHOLE_ROOT_STRIDE;
 
-	function initWholeBuffers():Void {
-		wholeVmStates = [for (d in 0...MAX_WHOLE_DEPTH) {
+	inline function ensureWholeDepthObjs(wDepth:Int):NativeArray<Dynamic> {
+		if (wholeGcObjsByDepth == null)
+			initWholeBuffers();
+		var arr = wholeGcObjsByDepth[wDepth];
+		if (arr == null) {
+			arr = new NativeArray<Dynamic>(WHOLE_DEPTH_OBJ_CAP);
+			wholeGcObjsByDepth[wDepth] = arr;
 			var st = new HlBytes(512);
 			st.fill(0, 512, 0);
-			st.setI32(36, d);
-			st.setI32(108, d);
+			st.setI32(36, wDepth);
+			st.setI32(108, wDepth);
 			st.setI32(96, runtimeUid);
-			st;
-		}];
-		wholeShadowMetas = [for (_ in 0...MAX_WHOLE_DEPTH) new HlBytes(72 * 12)];
-		wholeGcObjs = new NativeArray<Dynamic>(WHOLE_SIO_BASE + MAX_WHOLE_DEPTH * WHOLE_SIO_STRIDE + 256);
+			wholeVmStates[wDepth] = st;
+			wholeShadowMetas[wDepth] = new HlBytes(72 * 12);
+		}
+		return arr;
+	}
+
+	function initWholeBuffers():Void {
+		wholeVmStates = [for (_ in 0...MAX_WHOLE_DEPTH) null];
+		wholeShadowMetas = [for (_ in 0...MAX_WHOLE_DEPTH) null];
+		wholeGcObjsByDepth = [for (_ in 0...MAX_WHOLE_DEPTH) null];
 		wholeActiveGroups = [for (_ in 0...MAX_WHOLE_DEPTH) null];
 		wholeEntryFrames = [for (_ in 0...MAX_WHOLE_DEPTH) null];
 		wholeEntryArgEnds = [for (_ in 0...MAX_WHOLE_DEPTH) 0];

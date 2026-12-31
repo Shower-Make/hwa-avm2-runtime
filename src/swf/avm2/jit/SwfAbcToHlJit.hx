@@ -213,6 +213,12 @@ class RegOp {
 	public static inline var COERCE_TYPE:Int = 125;
 	public static inline var CALL_DYN:Int = 126;
 	public static inline var RET_V:Int = 127;
+	public static inline var MOD_I:Int = 128;
+	public static inline var LATE_GET_IF:Int = 129;
+	public static inline var LATE_GET_II:Int = 130;
+	public static inline var LATE_SET_IF:Int = 131;
+	public static inline var LATE_SET_II:Int = 132;
+	public static inline var CHECK_NONNULL_P:Int = 133;
 
 
 	// Comparison condition codes
@@ -244,11 +250,18 @@ class SwfRegMethod {
 	public var numIntRegs:Int = 0;
 	public var numFloatRegs:Int = 0;
 	public var numPtrRegs:Int = 0;
+	public var numLocalIntRegs:Int = -1;
+	public var numLocalFloatRegs:Int = -1;
+	public var numLocalPtrRegs:Int = -1;
+	public var preForwardCode:Null<Array<Int>> = null;
+	public var preForwardNumIntRegs:Int = -1;
+	public var preForwardNumFloatRegs:Int = -1;
 	/** Flat 4-Int instruction stream `[op, dst, a, b_or_c]`. */
 	public final code:Array<Int> = [];
 	public final intConsts:Array<Int> = [];
 	public final floatConsts:Array<Float> = [];
 	public final callArgs:Array<Array<Int>> = [];
+	public final callObjLeafTargets:Array<Null<{sameClsName:Null<String>, extRm:Null<SwfRegMethod>}>> = [];
 	public final vecBindings:Array<JitVecBinding> = [];
 	public final writtenSlotIds:Array<Int> = [];
 	public var writesAnySlot:Bool = false;
@@ -919,7 +932,8 @@ class SwfAbcToHlJit {
 			}
 		}
 
-		// Step 3b: Inline small non-recursive leaf `CALL_SELF` targets before loop rotation
+		// Step 3b: Forward acyclic leaf slots across branches & inline small non-recursive leaf calls before loop rotation
+		forwardAcyclicLeafSlots(regMethods);
 		inlineLeafSelfCalls(regMethods);
 
 		// Step 3c: Rotate bottom-tested loops for HashLink 2.0 forward SSA register allocation & propagate slot-write flags
@@ -1562,7 +1576,7 @@ class SwfAbcToHlJit {
 	}
 
 	static inline function isIntAluWrite(rop:Int):Bool {
-		return rop == RegOp.CONST_I || rop == RegOp.F2I || rop == RegOp.ADD_I || rop == RegOp.SUB_I || rop == RegOp.MUL_I
+		return rop == RegOp.CONST_I || rop == RegOp.F2I || rop == RegOp.ADD_I || rop == RegOp.SUB_I || rop == RegOp.MUL_I || rop == RegOp.MOD_I
 			|| rop == RegOp.NEG_I || rop == RegOp.SHL_I || rop == RegOp.SHR_I || rop == RegOp.USHR_I
 			|| rop == RegOp.AND_I || rop == RegOp.OR_I || rop == RegOp.XOR_I || rop == RegOp.BITNOT_I
 			|| rop == RegOp.NOT_B || rop == RegOp.CMP_I || rop == RegOp.CMP_F || rop == RegOp.CMP_P || rop == RegOp.GET_SLOT_I
@@ -1600,32 +1614,208 @@ class SwfAbcToHlJit {
 	 * Inlines small non-recursive pure leaf `CALL_SELF` targets directly into non-recursive callers,
 	 * eliminating per-iteration call-depth memory traffic and register spills in hot OOP/MovieClip loops.
 	 */
+	static function isInlineableScalarLeaf(m:Null<SwfRegMethod>, allowMops:Bool):Bool {
+		if (m == null || m.isSyntheticSuper)
+			return false;
+		var code = m.preForwardCode != null ? m.preForwardCode : m.code;
+		var n = code.length >> 2;
+		if (n <= 0 || n > 80 || m.hasVecOps || m.usesObjRegs || m.hasHostOps || m.retKind == JObj || !isAllScalarParams(m.paramKinds))
+			return false;
+		if (!allowMops && m.usesDomainMemory)
+			return false;
+		for (pc in 0...n) {
+			var b = pc << 2;
+			var op = code[b];
+			var a = code[b + 2];
+			var bc = code[b + 3];
+			switch (op) {
+				case RegOp.NOP, RegOp.GAS_CHARGE, RegOp.CONST_I, RegOp.CONST_F,
+					RegOp.MOV_I, RegOp.NEG_I, RegOp.BITNOT_I, RegOp.NOT_B, RegOp.SIGN1_I, RegOp.SIGN8_I, RegOp.SIGN16_I,
+					RegOp.INCR_I, RegOp.DECR_I,
+					RegOp.MOV_F, RegOp.NEG_F, RegOp.MATH_ABS_F, RegOp.MATH_UNARY_F,
+					RegOp.I2F, RegOp.U2F, RegOp.F2I,
+					RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.MOD_I, RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I,
+					RegOp.AND_I, RegOp.OR_I, RegOp.XOR_I,
+					RegOp.ADD_F, RegOp.SUB_F, RegOp.MUL_F, RegOp.DIV_F, RegOp.MOD_F, RegOp.MATH_MIN_F, RegOp.MATH_MAX_F,
+					RegOp.MATH_BINARY_F, RegOp.CMP_I, RegOp.CMP_F,
+					RegOp.GET_SLOT_I, RegOp.GET_SLOT_F, RegOp.SET_SLOT_I, RegOp.SET_SLOT_F,
+					RegOp.RET_I, RegOp.RET_F, RegOp.RET_VOID:
+				case RegOp.MOPS_LI8, RegOp.MOPS_LI16, RegOp.MOPS_LI32, RegOp.MOPS_LF32, RegOp.MOPS_LF64,
+					RegOp.MOPS_SI8, RegOp.MOPS_SI16, RegOp.MOPS_SI32, RegOp.MOPS_SF32, RegOp.MOPS_SF64:
+					if (!allowMops) return false;
+				case RegOp.LABEL:
+					if (bc != 0) return false;
+				case RegOp.JMP, RegOp.JNZ_I, RegOp.JZ_I:
+					if (a <= pc || a > n) return false; // Acyclic forward jumps only
+				case RegOp.JCC_I, RegOp.JCC_F:
+					var jt = bc & 0x00FFFFFF;
+					if (jt <= pc || jt > n) return false;
+				default:
+					return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Write-through scalar register forwarding across acyclic `if/else` diamonds in pure leaf methods:
+	 * Preloads multi-read `this` scalar slots once after entry gas check and forwards writes in registers
+	 * while keeping write-through `SET_SLOT_I/F` memory stores intact (100% gas-trap & alias-safe, zero store-forwarding stalls).
+	 */
+	static function forwardAcyclicLeafSlots(methods:Array<SwfRegMethod>):Void {
+		for (rm in methods) {
+			if (!isInlineableScalarLeaf(rm, false))
+				continue;
+			var code = rm.code;
+			var n = code.length >> 2;
+			if (n < 4 || code[0] != RegOp.LABEL)
+				continue;
+
+			var slotOrder:Array<Int> = [];
+			var slotInfo = new Map<Int, {slotId:Int, isFloat:Bool, reads:Int, writes:Int, bad:Bool, vReg:Int}>();
+			inline function touch(slotId:Int, isFloat:Bool, isWrite:Bool, wtag:Int):Void {
+				var info = slotInfo.get(slotId);
+				if (info == null) {
+					info = {slotId: slotId, isFloat: isFloat, reads: 0, writes: 0, bad: false, vReg: -1};
+					slotInfo.set(slotId, info);
+					slotOrder.push(slotId);
+				} else if (info.isFloat != isFloat) {
+					info.bad = true;
+				}
+				if (!isFloat && isWrite && wtag != SwfAvm2Value.TAG_INT)
+					info.bad = true;
+				if (isWrite) info.writes++; else info.reads++;
+			}
+
+			for (pc in 0...n) {
+				var b = pc << 2;
+				switch (code[b]) {
+					case RegOp.GET_SLOT_I: touch(code[b + 2], false, false, 0);
+					case RegOp.GET_SLOT_F: touch(code[b + 2], true, false, 0);
+					case RegOp.SET_SLOT_I: touch(code[b + 1], false, true, code[b + 3]);
+					case RegOp.SET_SLOT_F: touch(code[b + 1], true, true, SwfAvm2Value.TAG_FLOAT);
+					default:
+				}
+			}
+
+			var origNumI = rm.numIntRegs;
+			var origNumF = rm.numFloatRegs;
+			var active:Array<{slotId:Int, isFloat:Bool, reads:Int, writes:Int, bad:Bool, vReg:Int}> = [];
+			for (sid in slotOrder) {
+				var st = slotInfo.get(sid);
+				if (!st.bad && st.reads >= 2) {
+					st.vReg = st.isFloat ? rm.numFloatRegs++ : rm.numIntRegs++;
+					active.push(st);
+				}
+			}
+			if (active.length == 0 || (n + active.length * 2) > 80) {
+				rm.numIntRegs = origNumI;
+				rm.numFloatRegs = origNumF;
+				continue;
+			}
+
+			var newCode:Array<Int> = [];
+			var oldToNew:Array<Int> = [for (_ in 0...(n + 1)) 0];
+			var jPatches:Array<{newPc:Int, fieldOff:Int, oldTgt:Int}> = [];
+
+			for (pc in 0...n) {
+				oldToNew[pc] = newCode.length >> 2;
+				var b = pc << 2;
+				var op = code[b];
+				var dst = code[b + 1];
+				var a = code[b + 2];
+				var bc = code[b + 3];
+
+				if (pc == 0) {
+					newCode.push(op); newCode.push(dst); newCode.push(a); newCode.push(bc);
+					for (st in active) {
+						newCode.push(st.isFloat ? RegOp.GET_SLOT_F : RegOp.GET_SLOT_I);
+						newCode.push(st.vReg);
+						newCode.push(st.slotId);
+						newCode.push(0);
+					}
+					continue;
+				}
+
+				if (op == RegOp.GET_SLOT_I || op == RegOp.GET_SLOT_F) {
+					var stG = slotInfo.get(a);
+					if (stG != null && stG.vReg >= 0) {
+						newCode.push(stG.isFloat ? RegOp.MOV_F : RegOp.MOV_I);
+						newCode.push(dst); newCode.push(stG.vReg); newCode.push(0);
+						continue;
+					}
+				} else if (op == RegOp.SET_SLOT_I || op == RegOp.SET_SLOT_F) {
+					var stS = slotInfo.get(dst);
+					if (stS != null && stS.vReg >= 0) {
+						newCode.push(stS.isFloat ? RegOp.MOV_F : RegOp.MOV_I);
+						newCode.push(stS.vReg); newCode.push(a); newCode.push(0);
+						newCode.push(op); newCode.push(dst); newCode.push(stS.vReg); newCode.push(bc);
+						continue;
+					}
+				}
+
+				var curPc = newCode.length >> 2;
+				newCode.push(op); newCode.push(dst); newCode.push(a); newCode.push(bc);
+				if (op == RegOp.JMP || op == RegOp.JNZ_I || op == RegOp.JZ_I)
+					jPatches.push({newPc: curPc, fieldOff: 2, oldTgt: a});
+				else if (op == RegOp.JCC_I || op == RegOp.JCC_F)
+					jPatches.push({newPc: curPc, fieldOff: 3, oldTgt: bc & 0x00FFFFFF});
+			}
+			oldToNew[n] = newCode.length >> 2;
+
+			for (jp in jPatches) {
+				var mTgt = oldToNew[jp.oldTgt];
+				var idx = (jp.newPc << 2) + jp.fieldOff;
+				if (jp.fieldOff == 3)
+					newCode[idx] = (newCode[idx] & 0xFF000000) | (mTgt & 0x00FFFFFF);
+				else
+					newCode[idx] = mTgt;
+			}
+			if (rm.preForwardCode == null) {
+				rm.preForwardCode = code.copy();
+				rm.preForwardNumIntRegs = origNumI;
+				rm.preForwardNumFloatRegs = origNumF;
+			}
+			rm.code.resize(0);
+			for (v in newCode) rm.code.push(v);
+		}
+	}
+
 	static function inlineLeafSelfCalls(methods:Array<SwfRegMethod>):Void {
 		var mCount = methods.length;
-		if (mCount <= 1)
+		if (mCount == 0)
 			return;
 
-		var isPureLeaf:Array<Bool> = [for (_ in 0...mCount) false];
+		var nameToIdx = new Map<String, Int>();
+		for (i in 0...mCount) {
+			if (!methods[i].isSyntheticSuper)
+				nameToIdx.set(methods[i].name, i);
+		}
+
+		var isPureSelfLeaf:Array<Bool> = [for (i in 0...mCount) isInlineableScalarLeaf(methods[i], true)];
+		var isPureCrossLeaf:Array<Bool> = [for (i in 0...mCount) isInlineableScalarLeaf(methods[i], false)];
 		var adj:Array<Array<Int>> = [for (_ in 0...mCount) []];
 
 		for (i in 0...mCount) {
 			var m = methods[i];
 			var code = m.code;
 			var n = code.length >> 2;
-			var hasAnyCall = false;
 			for (pc in 0...n) {
 				var op = code[pc << 2];
 				if (op == RegOp.CALL_SELF) {
-					hasAnyCall = true;
 					var cal = code[(pc << 2) + 2];
 					if (adj[i].indexOf(cal) < 0)
 						adj[i].push(cal);
-				} else if (op == RegOp.HOST_OP_F || op == RegOp.CALL_OBJ) {
-					hasAnyCall = true;
+				} else if (op == RegOp.CALL_OBJ) {
+					var sIdx = code[(pc << 2) + 3] & 0xFFFF;
+					var lt = sIdx < m.callObjLeafTargets.length ? m.callObjLeafTargets[sIdx] : null;
+					if (lt != null && lt.sameClsName != null && nameToIdx.exists(lt.sameClsName)) {
+						var cal2 = nameToIdx.get(lt.sameClsName);
+						if (adj[i].indexOf(cal2) < 0)
+							adj[i].push(cal2);
+					}
 				}
 			}
-			if (!hasAnyCall && n > 0 && n <= 48 && !m.hasVecOps && !m.usesObjRegs && m.retKind != JObj && isAllScalarParams(m.paramKinds))
-				isPureLeaf[i] = true;
 		}
 
 		function canReachSelf(start:Int):Bool {
@@ -1644,22 +1834,60 @@ class SwfAbcToHlJit {
 			return false;
 		}
 
+		function resolveObjLeafCallee(caller:SwfRegMethod, bc:Int):Null<SwfRegMethod> {
+			if (!enableSljit)
+				return null;
+			var sIdx = bc & 0xFFFF;
+			if (sIdx < 0 || sIdx >= caller.callObjLeafTargets.length)
+				return null;
+			var lt = caller.callObjLeafTargets[sIdx];
+			if (lt == null)
+				return null;
+			if (lt.sameClsName != null) {
+				if (!nameToIdx.exists(lt.sameClsName))
+					return null;
+				var idx = nameToIdx.get(lt.sameClsName);
+				return isPureCrossLeaf[idx] ? methods[idx] : null;
+			}
+			if (lt.extRm != null && isInlineableScalarLeaf(lt.extRm, false))
+				return lt.extRm;
+			return null;
+		}
+
 		for (callerIdx in 0...mCount) {
 			var caller = methods[callerIdx];
-			if (isPureLeaf[callerIdx] || canReachSelf(callerIdx))
+			if (isPureSelfLeaf[callerIdx] || canReachSelf(callerIdx))
 				continue;
 
 			var code = caller.code;
 			var n = code.length >> 2;
-			var hasEligibleSite = false;
 			var inlineSites = 0;
+			var maxLeafI = 0;
+			var maxLeafF = 0;
 			for (pc in 0...n) {
-				if (code[pc << 2] == RegOp.CALL_SELF && isPureLeaf[code[(pc << 2) + 2]]) {
-					hasEligibleSite = true;
-					inlineSites++;
+				var op0 = code[pc << 2];
+				if (op0 == RegOp.CALL_SELF) {
+					var calId = code[(pc << 2) + 2];
+					if (isPureSelfLeaf[calId]) {
+						inlineSites++;
+						var cm = methods[calId];
+						var cmNI = cm.preForwardCode != null ? cm.preForwardNumIntRegs : cm.numIntRegs;
+						var cmNF = cm.preForwardCode != null ? cm.preForwardNumFloatRegs : cm.numFloatRegs;
+						if (cmNI > maxLeafI) maxLeafI = cmNI;
+						if (cmNF > maxLeafF) maxLeafF = cmNF;
+					}
+				} else if (op0 == RegOp.CALL_OBJ) {
+					var cmObj = resolveObjLeafCallee(caller, code[(pc << 2) + 3]);
+					if (cmObj != null) {
+						inlineSites++;
+						var cmObjNI = cmObj.preForwardCode != null ? cmObj.preForwardNumIntRegs : cmObj.numIntRegs;
+						var cmObjNF = cmObj.preForwardCode != null ? cmObj.preForwardNumFloatRegs : cmObj.numFloatRegs;
+						if (cmObjNI > maxLeafI) maxLeafI = cmObjNI;
+						if (cmObjNF > maxLeafF) maxLeafF = cmObjNF;
+					}
 				}
 			}
-			if (!hasEligibleSite || inlineSites > 8)
+			if (inlineSites == 0 || inlineSites > 12)
 				continue;
 
 			var newCode:Array<Int> = [];
@@ -1689,19 +1917,6 @@ class SwfAbcToHlJit {
 				return found;
 			}
 
-			// Reuse a single scratch register window across inlined leaf calls so total register count stays tiny!
-			var maxLeafI = 0;
-			var maxLeafF = 0;
-			for (pc in 0...n) {
-				if (code[pc << 2] == RegOp.CALL_SELF) {
-					var calId = code[(pc << 2) + 2];
-					if (isPureLeaf[calId]) {
-						var cm = methods[calId];
-						if (cm.numIntRegs > maxLeafI) maxLeafI = cm.numIntRegs;
-						if (cm.numFloatRegs > maxLeafF) maxLeafF = cm.numFloatRegs;
-					}
-				}
-			}
 			var baseI = caller.numIntRegs;
 			var baseF = caller.numFloatRegs;
 			caller.numIntRegs += maxLeafI;
@@ -1717,24 +1932,37 @@ class SwfAbcToHlJit {
 				var a = code[b + 2];
 				var bc = code[b + 3];
 
-				if (op == RegOp.CALL_SELF && isPureLeaf[a]) {
-					var callee = methods[a];
-					var cArgs = caller.callArgs[bc];
-					caller.hasInlinedLeaf = true;
-					if (callee.writesAnySlot)
-						caller.writesAnySlot = true;
-					for (sid in callee.writtenSlotIds)
-						caller.recordWrittenSlot(sid);
-					if (callee.usesDomainMemory)
-						caller.usesDomainMemory = true;
+				var isCrossObj = false;
+				var recvPtrReg = -1;
+				var callee:Null<SwfRegMethod> = null;
+				var cArgs:Null<Array<Int>> = null;
+				if (op == RegOp.CALL_SELF && isPureSelfLeaf[a]) {
+					callee = methods[a];
+					cArgs = caller.callArgs[bc];
+				} else if (op == RegOp.CALL_OBJ) {
+					callee = resolveObjLeafCallee(caller, bc);
+					if (callee != null) {
+						isCrossObj = true;
+						recvPtrReg = a;
+						cArgs = caller.callArgs[bc & 0xFFFF];
+					}
+				}
 
-					// Zero callee registers & bind arguments
-					for (ir in 0...callee.numIntRegs) {
-						newCode.push(RegOp.CONST_I); newCode.push(baseI + ir); newCode.push(zeroIIdx); newCode.push(0);
+				if (callee != null && cArgs != null) {
+					caller.hasInlinedLeaf = true;
+					if (!isCrossObj) {
+						if (callee.writesAnySlot)
+							caller.writesAnySlot = true;
+						for (sid in callee.writtenSlotIds)
+							caller.recordWrittenSlot(sid);
+						if (callee.usesDomainMemory)
+							caller.usesDomainMemory = true;
+					} else {
+						caller.usesObjRegs = true;
+						newCode.push(RegOp.CHECK_NONNULL_P); newCode.push(recvPtrReg); newCode.push(0); newCode.push(0);
 					}
-					for (fr in 0...callee.numFloatRegs) {
-						newCode.push(RegOp.CONST_F); newCode.push(baseF + fr); newCode.push(zeroFIdx); newCode.push(0);
-					}
+
+					// Bind scalar arguments & zero only non-parameter AVM2 local registers!
 					var pI = 0;
 					var pF = 0;
 					for (pi in 0...callee.paramKinds.length) {
@@ -1744,22 +1972,41 @@ class SwfAbcToHlJit {
 							newCode.push(RegOp.MOV_I); newCode.push(baseI + (pI++)); newCode.push(cArgs[pi]); newCode.push(0);
 						}
 					}
+					var calRawNI = callee.preForwardCode != null ? callee.preForwardNumIntRegs : callee.numIntRegs;
+					var calRawNF = callee.preForwardCode != null ? callee.preForwardNumFloatRegs : callee.numFloatRegs;
+					var limLocI = callee.numLocalIntRegs >= 0 ? callee.numLocalIntRegs : calRawNI;
+					var limLocF = callee.numLocalFloatRegs >= 0 ? callee.numLocalFloatRegs : calRawNF;
+					for (ir in pI...limLocI) {
+						newCode.push(RegOp.CONST_I); newCode.push(baseI + ir); newCode.push(zeroIIdx); newCode.push(0);
+					}
+					for (fr in pF...limLocF) {
+						newCode.push(RegOp.CONST_F); newCode.push(baseF + fr); newCode.push(zeroFIdx); newCode.push(0);
+					}
 
-					var calCode = callee.code;
-					var calN = calCode.length >> 2;
-					var calPcMap:Array<Int> = [for (_ in 0...(calN + 1)) 0];
-					var calJumps:Array<{newIrPc:Int, fieldOff:Int, calTgt:Int}> = [];
-					var retJumps:Array<Int> = [];
-
-					// Detect whether callee has any internal jumps; if straight-line leaf, turn its entry LABEL into GAS_CHARGE!
+					var calCode = callee.preForwardCode != null ? callee.preForwardCode : callee.code;
+					var rawCalN = calCode.length >> 2;
+					var calN = rawCalN;
+					var maxCalTgt = 0;
 					var calHasJumps = false;
-					for (cpc in 0...calN) {
-						var cop0 = calCode[cpc << 2];
-						if (cop0 == RegOp.JMP || cop0 == RegOp.JNZ_I || cop0 == RegOp.JZ_I || cop0 == RegOp.JCC_I || cop0 == RegOp.JCC_F) {
+					for (cpc in 0...rawCalN) {
+						var cb0 = cpc << 2;
+						var cop0 = calCode[cb0];
+						if (cop0 == RegOp.JMP || cop0 == RegOp.JNZ_I || cop0 == RegOp.JZ_I) {
 							calHasJumps = true;
+							var t0 = calCode[cb0 + 2];
+							if (t0 > maxCalTgt) maxCalTgt = t0;
+						} else if (cop0 == RegOp.JCC_I || cop0 == RegOp.JCC_F) {
+							calHasJumps = true;
+							var t1 = calCode[cb0 + 3] & 0x00FFFFFF;
+							if (t1 > maxCalTgt) maxCalTgt = t1;
+						} else if ((cop0 == RegOp.RET_I || cop0 == RegOp.RET_F || cop0 == RegOp.RET_VOID) && cpc >= maxCalTgt) {
+							calN = cpc + 1;
 							break;
 						}
 					}
+					var calPcMap:Array<Int> = [for (_ in 0...(rawCalN + 1)) 0];
+					var calJumps:Array<{newIrPc:Int, fieldOff:Int, calTgt:Int}> = [];
+					var retJumps:Array<Int> = [];
 
 					for (cpc in 0...calN) {
 						calPcMap[cpc] = newCode.length >> 2;
@@ -1771,7 +2018,7 @@ class SwfAbcToHlJit {
 
 						switch (cop) {
 							case RegOp.LABEL:
-								if (!calHasJumps) {
+								if (cpc == 0 || !calHasJumps) {
 									if (ca > 0) {
 										newCode.push(RegOp.GAS_CHARGE); newCode.push(0); newCode.push(ca); newCode.push(0);
 									}
@@ -1805,7 +2052,7 @@ class SwfAbcToHlJit {
 								newCode.push(cop); newCode.push(baseI + cdst); newCode.push(baseI + ca); newCode.push(0);
 							case RegOp.MOPS_SF32, RegOp.MOPS_SF64:
 								newCode.push(cop); newCode.push(baseI + cdst); newCode.push(baseF + ca); newCode.push(0);
-							case RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I,
+							case RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.MOD_I, RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I,
 								RegOp.AND_I, RegOp.OR_I, RegOp.XOR_I:
 								newCode.push(cop); newCode.push(baseI + cdst); newCode.push(baseI + ca); newCode.push(baseI + cbc);
 							case RegOp.ADD_F, RegOp.SUB_F, RegOp.MUL_F, RegOp.DIV_F, RegOp.MOD_F, RegOp.MATH_MIN_F, RegOp.MATH_MAX_F:
@@ -1823,13 +2070,29 @@ class SwfAbcToHlJit {
 								var rhsF = (cbc & 0x00FFFFFF) + baseF;
 								newCode.push(cop); newCode.push(baseI + cdst); newCode.push(baseF + ca); newCode.push(ccHiF | rhsF);
 							case RegOp.GET_SLOT_I:
-								newCode.push(cop); newCode.push(baseI + cdst); newCode.push(ca); newCode.push(0);
+								if (isCrossObj) {
+									newCode.push(RegOp.GET_OBJ_SLOT_I); newCode.push(baseI + cdst); newCode.push(recvPtrReg); newCode.push(ca & 0xFFFF);
+								} else {
+									newCode.push(cop); newCode.push(baseI + cdst); newCode.push(ca); newCode.push(0);
+								}
 							case RegOp.GET_SLOT_F:
-								newCode.push(cop); newCode.push(baseF + cdst); newCode.push(ca); newCode.push(0);
+								if (isCrossObj) {
+									newCode.push(RegOp.GET_OBJ_SLOT_F); newCode.push(baseF + cdst); newCode.push(recvPtrReg); newCode.push(ca & 0xFFFF);
+								} else {
+									newCode.push(cop); newCode.push(baseF + cdst); newCode.push(ca); newCode.push(0);
+								}
 							case RegOp.SET_SLOT_I:
-								newCode.push(cop); newCode.push(cdst); newCode.push(baseI + ca); newCode.push(cbc);
+								if (isCrossObj) {
+									newCode.push(RegOp.SET_OBJ_SLOT_I); newCode.push(recvPtrReg); newCode.push(baseI + ca); newCode.push((cdst & 0xFFFF) | ((cbc & 0xFF) << 16));
+								} else {
+									newCode.push(cop); newCode.push(cdst); newCode.push(baseI + ca); newCode.push(cbc);
+								}
 							case RegOp.SET_SLOT_F:
-								newCode.push(cop); newCode.push(cdst); newCode.push(baseF + ca); newCode.push(cbc);
+								if (isCrossObj) {
+									newCode.push(RegOp.SET_OBJ_SLOT_F); newCode.push(recvPtrReg); newCode.push(baseF + ca); newCode.push(cdst & 0xFFFF);
+								} else {
+									newCode.push(cop); newCode.push(cdst); newCode.push(baseF + ca); newCode.push(cbc);
+								}
 							case RegOp.JMP:
 								var jpc = newCode.length >> 2;
 								newCode.push(RegOp.JMP); newCode.push(0); newCode.push(0); newCode.push(0);
@@ -1847,7 +2110,9 @@ class SwfAbcToHlJit {
 								newCode.push(cop); newCode.push(baseF + cdst); newCode.push(baseF + ca); newCode.push(cbc & 0xFF000000);
 								calJumps.push({newIrPc: jpc4, fieldOff: 3, calTgt: cbc & 0x00FFFFFF});
 							case RegOp.RET_I:
-								newCode.push(RegOp.MOV_I); newCode.push(dst); newCode.push(baseI + cdst); newCode.push(0);
+								if (dst >= 0) {
+									newCode.push(RegOp.MOV_I); newCode.push(dst); newCode.push(baseI + cdst); newCode.push(0);
+								}
 								if (calHasJumps && cpc < calN - 1) {
 									retJumps.push(newCode.length >> 2);
 									newCode.push(RegOp.JMP); newCode.push(0); newCode.push(0); newCode.push(0);
@@ -1855,7 +2120,9 @@ class SwfAbcToHlJit {
 									break;
 								}
 							case RegOp.RET_F:
-								newCode.push(RegOp.MOV_F); newCode.push(dst); newCode.push(baseF + cdst); newCode.push(0);
+								if (dst >= 0) {
+									newCode.push(RegOp.MOV_F); newCode.push(dst); newCode.push(baseF + cdst); newCode.push(0);
+								}
 								if (calHasJumps && cpc < calN - 1) {
 									retJumps.push(newCode.length >> 2);
 									newCode.push(RegOp.JMP); newCode.push(0); newCode.push(0); newCode.push(0);
@@ -1869,6 +2136,7 @@ class SwfAbcToHlJit {
 								} else {
 									break;
 								}
+							case RegOp.NOP:
 							default:
 						}
 					}
@@ -1965,7 +2233,12 @@ class SwfAbcToHlJit {
 						ktgt = code[(k << 2) + 2];
 					else if (kop == RegOp.JCC_I || kop == RegOp.JCC_F || kop == RegOp.JCC_P)
 						ktgt = code[(k << 2) + 3] & 0x00FFFFFF;
-					if (ktgt >= bodyPc && ktgt <= backPc) {
+					if (k >= bodyPc && k < condPc) {
+						if (ktgt >= 0 && (ktgt <= bodyPc || ktgt > condPc)) {
+							cleanRegion = false;
+							break;
+						}
+					} else if (ktgt >= bodyPc && ktgt <= backPc) {
 						cleanRegion = false;
 						break;
 					}
@@ -2052,7 +2325,7 @@ class SwfAbcToHlJit {
 		return switch (op) {
 			case RegOp.NOP, RegOp.CONST_I, RegOp.CONST_F, RegOp.MOV_I, RegOp.MOV_F,
 				RegOp.I2F, RegOp.U2F, RegOp.F2I,
-				RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.NEG_I, RegOp.INCR_I, RegOp.DECR_I,
+				RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.MOD_I, RegOp.NEG_I, RegOp.INCR_I, RegOp.DECR_I,
 				RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I, RegOp.AND_I, RegOp.OR_I, RegOp.XOR_I,
 				RegOp.BITNOT_I, RegOp.NOT_B, RegOp.SIGN1_I, RegOp.SIGN8_I, RegOp.SIGN16_I,
 				RegOp.ADD_F, RegOp.SUB_F, RegOp.MUL_F, RegOp.DIV_F, RegOp.NEG_F, RegOp.MATH_ABS_F,
@@ -2139,7 +2412,14 @@ class SwfAbcToHlJit {
 					continue;
 
 				var hasThisScalar = false;
-				var objPeerReg = -2; // -2 = none, -1 = multiple (disallowed)
+				var objPeerReg = -2;
+				var objPeerReg2 = -2;
+				var tooManyPeers = false;
+				inline function recordPeer(pr:Int):Void {
+					if (objPeerReg == -2 || objPeerReg == pr) objPeerReg = pr;
+					else if (objPeerReg2 == -2 || objPeerReg2 == pr) objPeerReg2 = pr;
+					else tooManyPeers = true;
+				}
 				for (k in headerPc...exitPc) {
 					var kop = code[k << 2];
 					var kdst = code[(k << 2) + 1];
@@ -2162,21 +2442,20 @@ class SwfAbcToHlJit {
 						case RegOp.GET_SLOT_I, RegOp.GET_SLOT_F, RegOp.SET_SLOT_I, RegOp.SET_SLOT_F:
 							hasThisScalar = true;
 						case RegOp.GET_OBJ_SLOT_I, RegOp.GET_OBJ_SLOT_F:
-							if (objPeerReg == -2) objPeerReg = ka;
-							else if (objPeerReg != ka) objPeerReg = -1;
-						case RegOp.SET_OBJ_SLOT_I, RegOp.SET_OBJ_SLOT_F:
-							if (objPeerReg == -2) objPeerReg = kdst;
-							else if (objPeerReg != kdst) objPeerReg = -1;
+							recordPeer(ka);
+						case RegOp.SET_OBJ_SLOT_I, RegOp.SET_OBJ_SLOT_F, RegOp.CHECK_NONNULL_P:
+							recordPeer(kdst);
 						default:
 					}
 					if (!loopClean) break;
 				}
-				if (!loopClean)
+				if (!loopClean || tooManyPeers)
 					continue;
 
-				// Check whether peer object promotion is 100% alias-free & guaranteed non-null on entry block of iter 0
+				// Check single-peer or runtime alias/non-null-guarded 2-peer promotion
 				var allowObjPromo = false;
-				if (objPeerReg >= 0 && !writtenPtrRegs.exists(objPeerReg) && !hasThisScalar) {
+				var allowObjPromo2 = false;
+				if (objPeerReg >= 0 && objPeerReg2 == -2 && !writtenPtrRegs.exists(objPeerReg) && !hasThisScalar) {
 					for (k in (exitBranchPc + 1)...backEdgePc) {
 						var kop = code[k << 2];
 						if (kop == RegOp.JMP || kop == RegOp.JZ_I || kop == RegOp.JNZ_I || kop == RegOp.JCC_I || kop == RegOp.JCC_F || kop == RegOp.JCC_P)
@@ -2187,21 +2466,29 @@ class SwfAbcToHlJit {
 							allowObjPromo = true;
 							break;
 						}
-						if ((kop == RegOp.SET_OBJ_SLOT_I || kop == RegOp.SET_OBJ_SLOT_F) && code[(k << 2) + 1] == objPeerReg) {
+						if ((kop == RegOp.SET_OBJ_SLOT_I || kop == RegOp.SET_OBJ_SLOT_F || kop == RegOp.CHECK_NONNULL_P) && code[(k << 2) + 1] == objPeerReg) {
 							allowObjPromo = true;
 							break;
 						}
 					}
+				} else if (objPeerReg >= 0 && objPeerReg2 >= 0 && !writtenPtrRegs.exists(objPeerReg) && !writtenPtrRegs.exists(objPeerReg2)
+					&& !hasThisScalar && !hasMidTrap && (exitPc - headerPc) <= 200) {
+					allowObjPromo = true;
+					allowObjPromo2 = true;
 				}
 				var allowThisPromo = hasThisScalar && (objPeerReg == -2);
 				if (!allowObjPromo && !allowThisPromo)
 					continue;
 
+				inline function objSlotKey(pReg:Int, slotId:Int):Int {
+					return ((pReg == objPeerReg2 ? 0x20000 : 0x10000) | (slotId & 0xFFFF));
+				}
+
 				// Collect candidate slots in deterministic encounter order
 				var slotKeys:Array<Int> = [];
 				var slotMap = new Map<Int, {isObj:Bool, pReg:Int, slotId:Int, isFloat:Bool, wtag:Int, reads:Int, writes:Int, conflict:Bool, vReg:Int}>();
 				function touchSlot(isObj:Bool, pReg:Int, slotId:Int, isFloat:Bool, isWrite:Bool, wtag:Int):Void {
-					var key = (isObj ? 0x10000 : 0) | (slotId & 0xFFFF);
+					var key = isObj ? objSlotKey(pReg, slotId) : (slotId & 0xFFFF);
 					var entry = slotMap.get(key);
 					if (entry == null) {
 						entry = {isObj: isObj, pReg: pReg, slotId: slotId, isFloat: isFloat, wtag: wtag, reads: 0, writes: 0, conflict: false, vReg: -1};
@@ -2238,12 +2525,13 @@ class SwfAbcToHlJit {
 				var anyWrites = false;
 				var nPromI = 0;
 				var nPromF = 0;
+				var maxPromF = allowObjPromo2 ? 11 : 8;
 				for (key in slotKeys) {
 					var st = slotMap.get(key);
 					if (st.conflict) continue;
 					if (st.writes > 0 && hasMidTrap) continue;
 					if (st.isFloat) {
-						if (nPromF >= 8) continue;
+						if (nPromF >= maxPromF) continue;
 						st.vReg = rm.numFloatRegs++;
 						nPromF++;
 					} else {
@@ -2293,7 +2581,21 @@ class SwfAbcToHlJit {
 				var firstExitBrNewPc = newCode.length >> 2;
 				for (w in 0...4) newCode.push(code[(exitBranchPc << 2) + w]);
 
-				// 2. Guarded preheader: preload all promoted slots into virtual scalar registers
+				// 2. Guarded preheader: check non-null & non-aliased for 2-peer loops, then preload promoted slots
+				var fbNull0Br = -1;
+				var fbNull1Br = -1;
+				var fbAliasBr = -1;
+				if (allowObjPromo2) {
+					rm.usesObjRegs = true;
+					var nullP = rm.numPtrRegs++;
+					push4(RegOp.CONST_NULL, nullP, 0, 0);
+					fbNull0Br = newCode.length >> 2;
+					push4(RegOp.JCC_P, objPeerReg, nullP, RegOp.CC_EQ << 24);
+					fbNull1Br = newCode.length >> 2;
+					push4(RegOp.JCC_P, objPeerReg2, nullP, RegOp.CC_EQ << 24);
+					fbAliasBr = newCode.length >> 2;
+					push4(RegOp.JCC_P, objPeerReg, objPeerReg2, RegOp.CC_EQ << 24);
+				}
 				for (st in promoted) {
 					if (st.isObj) {
 						if (st.isFloat) push4(RegOp.GET_OBJ_SLOT_F, st.vReg, st.pReg, st.slotId & 0xFFFF);
@@ -2357,17 +2659,20 @@ class SwfAbcToHlJit {
 							continue;
 						}
 					} else if (kop == RegOp.GET_OBJ_SLOT_I || kop == RegOp.GET_OBJ_SLOT_F) {
-						var ps3 = promMap.get(0x10000 | (kbc & 0xFFFF));
+						var ps3 = promMap.get(objSlotKey(ka, kbc));
 						if (ps3 != null) {
 							push4(ps3.isFloat ? RegOp.MOV_F : RegOp.MOV_I, kdst, ps3.vReg, 0);
 							continue;
 						}
 					} else if (kop == RegOp.SET_OBJ_SLOT_I || kop == RegOp.SET_OBJ_SLOT_F) {
-						var ps4 = promMap.get(0x10000 | (kbc & 0xFFFF));
+						var ps4 = promMap.get(objSlotKey(kdst, kbc));
 						if (ps4 != null) {
 							push4(ps4.isFloat ? RegOp.MOV_F : RegOp.MOV_I, ps4.vReg, ka, 0);
 							continue;
 						}
+					} else if (kop == RegOp.CHECK_NONNULL_P && allowObjPromo && (kdst == objPeerReg || kdst == objPeerReg2)) {
+						push4(RegOp.NOP, 0, 0, 0);
+						continue;
 					}
 					for (w in 0...4) newCode.push(code[(k << 2) + w]);
 				}
@@ -2417,7 +2722,8 @@ class SwfAbcToHlJit {
 
 				var totalNew = newCode.length >> 2;
 				for (k in 0...totalNew) {
-					if (k == firstExitBrNewPc || k == enterBodyJmpNewPc || k == loopExitBrNewPc || k == backEdgeNewPc)
+					if (k == firstExitBrNewPc || k == enterBodyJmpNewPc || k == loopExitBrNewPc || k == backEdgeNewPc
+						|| k == fbNull0Br || k == fbNull1Br || k == fbAliasBr)
 						continue;
 					var kop = newCode[k << 2];
 					var inPromLoop = (k >= loopHeaderNewPc && k <= backEdgeNewPc);
@@ -2437,6 +2743,49 @@ class SwfAbcToHlJit {
 							newCode[(k << 2) + 3] = pcMap[oldBc];
 						}
 					}
+				}
+
+				// 9. Cold unpromoted fallback loop for 2-peer alias/null edge case (`p0 == null || p1 == null || p0 == p1`)
+				if (allowObjPromo2) {
+					var fbPcMap:Array<Int> = [for (_ in 0...(n + 1)) -1];
+					var fbHeaderNewPc = newCode.length >> 2;
+					promotedHeaders.set(fbHeaderNewPc, true);
+					fbPcMap[headerPc] = fbHeaderNewPc;
+					for (k in headerPc...exitBranchPc) {
+						fbPcMap[k] = newCode.length >> 2;
+						for (w in 0...4) newCode.push(code[(k << 2) + w]);
+					}
+					var fbExitBrNewPc = newCode.length >> 2;
+					fbPcMap[exitBranchPc] = fbExitBrNewPc;
+					for (w in 0...4) newCode.push(code[(exitBranchPc << 2) + w]);
+					setBranchTarget(fbExitBrNewPc, realExitNewPc);
+
+					var fbBodyEntryLabelPc = newCode.length >> 2;
+					push4(RegOp.LABEL, 0, 0, 0);
+					for (k in (exitBranchPc + 1)...backEdgePc) {
+						fbPcMap[k] = newCode.length >> 2;
+						for (w in 0...4) newCode.push(code[(k << 2) + w]);
+					}
+					var fbBackJmpNewPc = newCode.length >> 2;
+					push4(RegOp.JMP, 0, fbHeaderNewPc, 0);
+					fbPcMap[exitPc] = realExitNewPc;
+
+					var endWithFb = newCode.length >> 2;
+					for (k in fbHeaderNewPc...endWithFb) {
+						if (k == fbExitBrNewPc || k == fbBackJmpNewPc) continue;
+						var kopF = newCode[k << 2];
+						if (kopF == RegOp.JMP || kopF == RegOp.JNZ_I || kopF == RegOp.JZ_I) {
+							var ot = newCode[(k << 2) + 2];
+							if (ot >= 0 && ot <= n && fbPcMap[ot] >= 0) newCode[(k << 2) + 2] = fbPcMap[ot];
+						} else if (kopF == RegOp.JCC_I || kopF == RegOp.JCC_F || kopF == RegOp.JCC_P) {
+							var ot2 = newCode[(k << 2) + 3] & 0x00FFFFFF;
+							if (ot2 >= 0 && ot2 <= n && fbPcMap[ot2] >= 0)
+								newCode[(k << 2) + 3] = (newCode[(k << 2) + 3] & 0xFF000000) | (fbPcMap[ot2] & 0x00FFFFFF);
+						}
+					}
+					setBranchTarget(fbNull0Br, fbBodyEntryLabelPc);
+					setBranchTarget(fbNull1Br, fbBodyEntryLabelPc);
+					setBranchTarget(fbAliasBr, fbBodyEntryLabelPc);
 				}
 
 				rm.code.resize(0);
@@ -2510,7 +2859,7 @@ class SwfAbcToHlJit {
 						usesI[dst]++; defsI[dst]++;
 					case RegOp.JNZ_I, RegOp.JZ_I, RegOp.RET_I:
 						usesI[dst]++;
-					case RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I,
+					case RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.MOD_I, RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I,
 						RegOp.AND_I, RegOp.OR_I, RegOp.XOR_I:
 						usesI[a]++; usesI[bc]++; defsI[dst]++;
 					case RegOp.CMP_I:
@@ -2573,7 +2922,7 @@ class SwfAbcToHlJit {
 								case RegOp.MOV_I, RegOp.NEG_I, RegOp.BITNOT_I, RegOp.NOT_B, RegOp.SIGN1_I, RegOp.SIGN8_I, RegOp.SIGN16_I,
 									RegOp.I2F, RegOp.U2F, RegOp.SET_SLOT_I, RegOp.SET_OBJ_SLOT_I:
 									if (code[(k << 2) + 2] == tmp) { code[(k << 2) + 2] = src; replaced = true; }
-								case RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I,
+								case RegOp.ADD_I, RegOp.SUB_I, RegOp.MUL_I, RegOp.MOD_I, RegOp.SHL_I, RegOp.SHR_I, RegOp.USHR_I,
 									RegOp.AND_I, RegOp.OR_I, RegOp.XOR_I:
 									if (code[(k << 2) + 2] == tmp) { code[(k << 2) + 2] = src; replaced = true; }
 									if (code[(k << 2) + 3] == tmp) { code[(k << 2) + 3] = src; replaced = true; }
@@ -3100,6 +3449,9 @@ class SwfAbcToHlJit {
 			else
 				localRegIdx[r] = lk == JFloat ? allocF() : allocI();
 		}
+		rm.numLocalIntRegs = nextIntReg;
+		rm.numLocalFloatRegs = nextFloatReg;
+		rm.numLocalPtrRegs = nextPtrReg;
 
 		var maxSt = (body.maxStack > 0 ? body.maxStack : 2) + 4;
 		var stackSlotI:Array<Int> = [for (_ in 0...maxSt) allocI()];
@@ -3575,11 +3927,13 @@ class SwfAbcToHlJit {
 						emit4(RegOp.DECR_I, lrDec, 0, 0);
 					}
 				case Avm2Op.CONVERT_INT:
-					var ci = toIntReg(popVal());
+					var cvI = popVal();
+					var ci = toIntReg(cvI, topSlotI());
 					if (ci < 0) return false;
 					pushVal(JInt, ci);
 				case Avm2Op.CONVERT_DOUBLE, Avm2Op.OP_UNPLUS:
-					var cf = toFloatReg(popVal());
+					var cvF = popVal();
+					var cf = toFloatReg(cvF, topSlotF());
 					if (cf < 0) return false;
 					pushVal(JFloat, cf);
 				case Avm2Op.CONVERT_UINT:
@@ -3751,8 +4105,19 @@ class SwfAbcToHlJit {
 						pushVal(JFloat, df);
 					}
 				case Avm2Op.OP_DIV, Avm2Op.OP_MOD:
-					var rvf = toFloatReg(popVal(), convTmpF2);
-					var lvf = toFloatReg(popVal(), convTmpF1);
+					var rvD = popVal();
+					var lvD = popVal();
+					if (op == Avm2Op.OP_MOD && lvD.kind == JInt && rvD.kind == JInt && pc + 1 < opCount) {
+						var nextModOp = tape[(pc + 1) << 2];
+						if (nextModOp == Avm2Op.CONVERT_INT || nextModOp == Avm2Op.CONVERT_UINT || nextModOp == Avm2Op.OP_BITNOT) {
+							var dModI = topSlotI();
+							emit4(RegOp.MOD_I, dModI, lvD.reg, rvD.reg);
+							pushVal(JInt, dModI);
+							continue;
+						}
+					}
+					var rvf = toFloatReg(rvD, convTmpF2);
+					var lvf = toFloatReg(lvD, convTmpF1);
 					if (lvf < 0 || rvf < 0) return false;
 					var df2 = topSlotF();
 					emit4(op == Avm2Op.OP_DIV ? RegOp.DIV_F : RegOp.MOD_F, df2, lvf, rvf);
@@ -4124,6 +4489,7 @@ class SwfAbcToHlJit {
 						}
 						var callSiteIdx = rm.callArgs.length;
 						rm.callArgs.push(coercedRegs);
+						rm.callObjLeafTargets.push(null);
 						var callDst = -1;
 						if (wantVal) {
 							if (targetMeth.retKind == JObj) {
@@ -4163,6 +4529,24 @@ class SwfAbcToHlJit {
 						}
 						var objSiteIdx = rm.callArgs.length;
 						rm.callArgs.push(coercedObjArgs);
+						var leafTgt:Null<{sameClsName:Null<String>, extRm:Null<SwfRegMethod>}> = null;
+						if ((callRecv.meta & OBJ_MARK_VERIFIED_LEAF) != 0) {
+							var recvVt = callRecv.meta & 0xFFFF;
+							if (recvVt == cls.vtableId) {
+								leafTgt = {sameClsName: callName, extRm: null};
+							} else {
+								var rCls = findClassByVtable(module, recvVt);
+								if (rCls != null && rCls.jitModule != null && rCls.jitModule.isSljitNative) {
+									for (cm in rCls.jitModule.methods) {
+										if (!cm.isSyntheticSuper && cm.name == callName) {
+											leafTgt = {sameClsName: null, extRm: cm};
+											break;
+										}
+									}
+								}
+							}
+						}
+						rm.callObjLeafTargets.push(leafTgt);
 						var objCallDst = -1;
 						if (wantVal) {
 							if (objSig.retKind == JObj) {
@@ -4695,6 +5079,13 @@ class SwfAbcToHlJit {
 							ops.push(OSub(hlI(dst), hlI(a), hlI(bc)));
 						case RegOp.MUL_I:
 							ops.push(OMul(hlI(dst), hlI(a), hlI(bc)));
+						case RegOp.MOD_I:
+							ops.push(OInt(hlI(dst), intIdx(0)));
+							ops.push(OJEq(hlI(bc), rZeroI, 3));
+							ops.push(OInt(rTmpI, intIdx(-1)));
+							ops.push(OJEq(hlI(bc), rTmpI, 1));
+							ops.push(OSMod(hlI(dst), hlI(a), hlI(bc)));
+							ops.push(OLabel);
 						case RegOp.NEG_I:
 							ops.push(ONeg(hlI(dst), hlI(a)));
 						case RegOp.INCR_I:
@@ -5420,6 +5811,9 @@ class SwfAbcToHlJit {
 					ri[iBase + dst] = ri[iBase + a] - ri[iBase + bc];
 				case RegOp.MUL_I:
 					ri[iBase + dst] = ri[iBase + a] * ri[iBase + bc];
+				case RegOp.MOD_I:
+					var modB = ri[iBase + bc];
+					ri[iBase + dst] = (modB == 0 || modB == -1) ? 0 : (ri[iBase + a] % modB);
 				case RegOp.NEG_I:
 					ri[iBase + dst] = -ri[iBase + a];
 				case RegOp.INCR_I:

@@ -110,7 +110,7 @@ class SwfAvm2TimelineHost {
 		}
 	}
 
-	public static function unregisterDynamicBranch(vm:SwfAvm2Runtime, 
+	public static function unregisterDynamicBranch(vm:SwfAvm2Runtime,
 		addedClasses:Null<Array<AbcClassInfo>>,
 		addedClassObjs:Null<Array<SwfAvm2Class>>,
 		addedAssets:Null<Array<{name:String, asset:SwfAvm2Asset}>>,
@@ -209,10 +209,37 @@ class SwfAvm2TimelineHost {
 		vm.globalGen++;
 	}
 
+	public static inline function fastPeer(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):Null<SwfAvm2Object> {
+		var p:SwfAvm2Object = cast clip.avm2Peer;
+		if (p != null) {
+			if (p.runtime == vm && !p.disposed)
+				return p;
+			return vm.peers.get(clip);
+		}
+		return vm.hasForeignClipPeer ? vm.peers.get(clip) : null;
+	}
+
+	public static inline function bindClipPeerSlot(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance, peer:SwfAvm2Object):Void {
+		var prev:SwfAvm2Object = cast clip.avm2Peer;
+		if (prev != null && prev.runtime != vm) {
+			vm.hasForeignClipPeer = true;
+			if (prev.runtime != null)
+				prev.runtime.hasForeignClipPeer = true;
+		}
+		clip.avm2Peer = peer;
+		vm.peers.set(clip, peer);
+	}
+
+	public static inline function unbindClipPeerSlot(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance, expected:SwfAvm2Object):Void {
+		if (clip.avm2Peer == expected)
+			clip.avm2Peer = null;
+		vm.peers.remove(clip);
+	}
+
 	public static function bindExistingPeerToClip(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance, peer:SwfAvm2Object):Void {
 		if (peer.clipUid == 0)
 			peer.clipUid = vm.nextClipUid++;
-		vm.peers.set(clip, peer);
+		bindClipPeerSlot(vm, clip, peer);
 		vm.peersByClipUid.set(peer.clipUid, peer);
 		vm.clipsByUid.set(peer.clipUid, clip);
 		vm.liveClips++;
@@ -303,10 +330,14 @@ class SwfAvm2TimelineHost {
 		if (direct != null)
 			vm.ensureScriptInitialized(direct);
 		if (packages != null) {
+			// The index splits qualified names at the final dot. Preserve full
+			// string lookup for dynamic property names that contain dots.
+			var simple = localName != null && localName.indexOf(".") < 0;
 			for (pkg in packages) {
 				if (pkg == "")
 					continue;
-				var s = vm.module.scriptForExport.get('$pkg.$localName');
+				var s = simple && pkg != null ? vm.module.scriptForPackage(pkg, localName)
+					: vm.module.scriptForExport.get('$pkg.$localName');
 				if (s != null)
 					vm.ensureScriptInitialized(s);
 			}
@@ -332,7 +363,7 @@ class SwfAvm2TimelineHost {
 	public static function objectFor(vm:SwfAvm2Runtime, clip:Null<SwfMovieClipInstance>):Null<SwfAvm2Object> {
 		if (clip == null || @:privateAccess clip.disposed)
 			return null;
-		var existing = vm.peers.get(clip);
+		var existing = fastPeer(vm, clip);
 		if (existing != null)
 			return existing;
 		return vm.materializeClipPeer(clip);
@@ -341,9 +372,9 @@ class SwfAvm2TimelineHost {
 	public static function rebindRestoredClip(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance, savedClipUid:Int):Null<SwfAvm2Object> {
 		if (clip == null || savedClipUid <= 0)
 			return null;
-		var curPeer = vm.peers.get(clip);
+		var curPeer = fastPeer(vm, clip);
 		if (curPeer != null && curPeer.clipUid != savedClipUid) {
-			vm.peers.remove(clip);
+			unbindClipPeerSlot(vm, clip, curPeer);
 			vm.liveClips--;
 			if (curPeer.clipUid > 0) {
 				vm.peersByClipUid.remove(curPeer.clipUid);
@@ -358,14 +389,14 @@ class SwfAvm2TimelineHost {
 		vm.clipsByUid.set(savedClipUid, clip);
 		var savedPeer = vm.peersByClipUid.get(savedClipUid);
 		if (savedPeer != null) {
-			if (savedPeer.clip != null && savedPeer.clip != clip && vm.peers.get(savedPeer.clip) == savedPeer) {
-				vm.peers.remove(savedPeer.clip);
+			if (savedPeer.clip != null && savedPeer.clip != clip && fastPeer(vm, savedPeer.clip) == savedPeer) {
+				unbindClipPeerSlot(vm, savedPeer.clip, savedPeer);
 				vm.liveClips--;
 			}
 			savedPeer.clip = clip;
-			if (!vm.peers.exists(clip))
+			if (fastPeer(vm, clip) == null)
 				vm.liveClips++;
-			vm.peers.set(clip, savedPeer);
+			bindClipPeerSlot(vm, clip, savedPeer);
 			if (savedPeer.pendingDisplaySnap != null) {
 				SwfAvm2Snapshot.applyClipDisplaySnap(clip, savedPeer.pendingDisplaySnap);
 				savedPeer.pendingDisplaySnap = null;
@@ -375,7 +406,7 @@ class SwfAvm2TimelineHost {
 	}
 
 	public static function clipUidFor(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):Int {
-		var peer = clip == null ? null : vm.peers.get(clip);
+		var peer = clip == null ? null : fastPeer(vm, clip);
 		return peer == null ? 0 : peer.clipUid;
 	}
 
@@ -420,7 +451,7 @@ class SwfAvm2TimelineHost {
 	}
 
 	public static function onCreate(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):Void {
-		if (vm.peers.exists(clip))
+		if (fastPeer(vm, clip) != null)
 			return;
 		var ownerMovie = clip.movie != null ? clip.movie : vm.movie;
 		if (clip.parentClip != null && (ownerMovie == null || !ownerMovie.classSymbols.exists(clip.characterId)))
@@ -429,7 +460,7 @@ class SwfAvm2TimelineHost {
 	}
 
 	public static function materializeClipPeer(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):SwfAvm2Object {
-		var existing = vm.peers.get(clip);
+		var existing = fastPeer(vm, clip);
 		if (existing != null)
 			return existing;
 		var ownerMovie = clip.movie != null ? clip.movie : vm.movie;
@@ -460,7 +491,7 @@ class SwfAvm2TimelineHost {
 		if (vm.uiContext != null)
 			SwfAvm2UiPeer.ensure(vm.uiContext, peer, SwfAvm2UiPeer.UiPeerKind.PK_CONTAINER);
 		peer.clipUid = vm.nextClipUid++;
-		vm.peers.set(clip, peer);
+		bindClipPeerSlot(vm, clip, peer);
 		vm.peersByClipUid.set(peer.clipUid, peer);
 		vm.clipsByUid.set(peer.clipUid, clip);
 		vm.liveClips++;
@@ -481,7 +512,7 @@ class SwfAvm2TimelineHost {
 	}
 
 	public static function onTimelineFrameApplied(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):Void {
-		var peer = vm.peers.get(clip);
+		var peer = fastPeer(vm, clip);
 		if (peer != null)
 			vm.syncTimelineSlots(peer);
 	}
@@ -493,28 +524,57 @@ class SwfAvm2TimelineHost {
 		var cls = peer.classInfo;
 		if (clip == null || cls == null || cls.maxSlotId <= 0)
 			return;
-		for (slotName => st in cls.slotsByName) {
-			var sid = st.slotId;
-			if (clip.hasNamedDisplay(slotName)) {
-				var cur = peer.getSlot(sid);
-				var resolved = peer.namedChild(slotName);
-				if (resolved != null && !Std.isOfType(resolved, SwfAvm2DisplayRef) && cur != resolved) {
-					if (st.typeName == null || st.typeName == "" || st.typeName == "*" || vm.matchesTypeName(resolved, st.typeName))
-						peer.setSlot(sid, resolved);
+		var namedList = clip.namedDisplayNames();
+		if (namedList != null) {
+			for (i in 0...namedList.length) {
+				var slotName = namedList[i];
+				var st = cls.slotsByName.get(slotName);
+				if (st != null) {
+					var sid = st.slotId;
+					var cur = peer.getSlot(sid);
+					var resolved = peer.namedChild(slotName);
+					if (resolved != null && !Std.isOfType(resolved, SwfAvm2DisplayRef) && cur != resolved) {
+						if (st.typeName == null || st.typeName == "" || st.typeName == "*" || vm.matchesTypeName(resolved, st.typeName))
+							peer.setSlot(sid, resolved);
+					}
 				}
-			} else {
-				var cur2 = peer.getSlot(sid);
-				if (Std.isOfType(cur2, SwfAvm2Object)) {
-					var curObj:SwfAvm2Object = cast cur2;
-					if (curObj.disposed || (curObj.clip != null && @:privateAccess curObj.clip.disposed))
-						peer.setSlot(sid, null);
+			}
+		}
+		var alias = clip.originAlias;
+		if (alias != null) {
+			var stA = cls.slotsByName.get(alias);
+			if (stA != null && (namedList == null || !namedList.contains(alias))) {
+				var sidA = stA.slotId;
+				var curA = peer.getSlot(sidA);
+				var resolvedA = peer.namedChild(alias);
+				if (resolvedA != null && !Std.isOfType(resolvedA, SwfAvm2DisplayRef) && curA != resolvedA) {
+					if (stA.typeName == null || stA.typeName == "" || stA.typeName == "*" || vm.matchesTypeName(resolvedA, stA.typeName))
+						peer.setSlot(sidA, resolvedA);
+				}
+			}
+		}
+		var objSlots = cls.getObjectCapableSlots();
+		var sTags = peer.slotTags;
+		var sObjs = peer.slotObjs;
+		var sLen = sTags.length;
+		for (i in 0...objSlots.length) {
+			var st2 = objSlots[i];
+			var sid2 = st2.slotId;
+			if (sid2 < sLen && sTags[sid2] == SwfAvm2Value.TAG_OBJ) {
+				var rawObj:Dynamic = sObjs[sid2];
+				if (Std.isOfType(rawObj, SwfAvm2Object)) {
+					var curObj:SwfAvm2Object = cast rawObj;
+					if ((curObj.disposed || (curObj.clip != null && @:privateAccess curObj.clip.disposed))
+						&& !clip.hasNamedDisplay(st2.name)) {
+						peer.setSlot(sid2, null);
+					}
 				}
 			}
 		}
 	}
 
 	public static function onFrame(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):Void {
-		var peer = vm.peers.get(clip);
+		var peer = fastPeer(vm, clip);
 		if (peer == null)
 			return;
 		var frame = clip.currentFrame + 1;
@@ -522,7 +582,7 @@ class SwfAvm2TimelineHost {
 			var customFn = peer.frameScripts.get(frame);
 			if (customFn != null && !SwfAvm2Undefined.is(customFn)) {
 				vm.queueTimelineCallback(clip, () -> {
-					if (vm.peers.get(clip) == peer)
+					if (fastPeer(vm, clip) == peer)
 						vm.runScript("frame", peer, frame, () -> vm.invokeValue(customFn, SwfAvm2Runtime.EMPTY_ARGS));
 				});
 			}
@@ -534,7 +594,7 @@ class SwfAvm2TimelineHost {
 				var fn = peer.getDynProp(frameKey);
 				if (fn != null && !SwfAvm2Undefined.is(fn)) {
 					vm.queueTimelineCallback(clip, () -> {
-						if (vm.peers.get(clip) == peer)
+						if (fastPeer(vm, clip) == peer)
 							vm.runScript("frame", peer, frame, () -> vm.invokeValue(fn, SwfAvm2Runtime.EMPTY_ARGS));
 					});
 				}
@@ -545,7 +605,7 @@ class SwfAvm2TimelineHost {
 			var mt = peer.classInfo.frameMethods.get(frame);
 			if (mt != null) {
 				vm.queueTimelineCallback(clip, () -> {
-					if (vm.peers.get(clip) == peer)
+					if (fastPeer(vm, clip) == peer)
 						vm.runScript("frame", peer, frame, () -> vm.executeMethodInUnit(peer, mt.unitIndex, mt.methodIndex, SwfAvm2Runtime.EMPTY_ARGS));
 				});
 			}
@@ -580,7 +640,7 @@ class SwfAvm2TimelineHost {
 	public static function onEnterFrame(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):Void {
 		if (clip == null)
 			return;
-		var peer = vm.peers.get(clip);
+		var peer = fastPeer(vm, clip);
 		if (peer == null || !peer.hasEnterFrameListeners())
 			return;
 		var list = peer.enterFrameListeners;
@@ -608,10 +668,10 @@ class SwfAvm2TimelineHost {
 	}
 
 	public static function onDispose(vm:SwfAvm2Runtime, clip:SwfMovieClipInstance):Void {
-		var peer = vm.peers.get(clip);
+		var peer = fastPeer(vm, clip);
 		if (peer == null)
 			return;
-		vm.peers.remove(clip);
+		unbindClipPeerSlot(vm, clip, peer);
 		if (peer.clipUid > 0) {
 			vm.peersByClipUid.remove(peer.clipUid);
 			vm.clipsByUid.remove(peer.clipUid);

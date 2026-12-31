@@ -406,6 +406,18 @@ class AbcClassInfo {
 		_totalTraitMethodCount = cnt;
 		return cnt;
 	}
+	var _objectCapableSlots:Null<Array<AbcSlotTrait>> = null;
+	public function getObjectCapableSlots():Array<AbcSlotTrait> {
+		if (_objectCapableSlots != null) return _objectCapableSlots;
+		var out:Array<AbcSlotTrait> = [];
+		for (_ => st in slotsByName) {
+			var tc = st.typeCode;
+			if (tc == SwfAvm2Value.TYPE_ANY || tc == SwfAvm2Value.TYPE_OBJECT || tc == SwfAvm2Value.TYPE_CUSTOM)
+				out.push(st);
+		}
+		_objectCapableSlots = out;
+		return out;
+	}
 	var _subtypeCache:Null<Map<String, Bool>> = null;
 	var _classSubtypeCache:Null<Map<Int, Bool>> = null;
 	public var maxSlotId:Int = 0;
@@ -733,7 +745,41 @@ class SwfAbcModule {
 	public final classesByUnit:Array<Array<AbcClassInfo>> = [];
 	public final scripts:Array<Null<AbcScriptDef>> = [];
 	public final scriptForExport:Map<String, AbcScriptDef> = new Map();
+	// Qualified lookups are frequent even for missing members. Keeping a second
+	// level per package avoids allocating a string for every namespace probe.
+	final packageExports:Map<String, {scripts:Map<String, AbcScriptDef>, count:Int}> = new Map();
 	public final parseErrors:Array<String> = [];
+
+	public inline function scriptForPackage(pkg:String, localName:String):Null<AbcScriptDef> {
+		var entry = packageExports.get(pkg);
+		return entry == null ? null : entry.scripts.get(localName);
+	}
+
+	function registerExport(name:String, script:AbcScriptDef):Void {
+		if (scriptForExport.exists(name)) return;
+		scriptForExport.set(name, script);
+		var split = name.lastIndexOf(".");
+		if (split <= 0) return;
+		var pkg = name.substr(0, split);
+		var entry = packageExports.get(pkg);
+		if (entry == null) {
+			entry = {scripts:new Map(), count:0};
+			packageExports.set(pkg, entry);
+		}
+		entry.scripts.set(name.substr(split + 1), script);
+		entry.count++;
+	}
+
+	function unregisterExport(name:String, script:AbcScriptDef):Void {
+		if (scriptForExport.get(name) != script) return;
+		scriptForExport.remove(name);
+		var split = name.lastIndexOf(".");
+		if (split <= 0) return;
+		var pkg = name.substr(0, split);
+		var entry = packageExports.get(pkg);
+		if (entry != null && entry.scripts.remove(name.substr(split + 1)) && --entry.count == 0)
+			packageExports.remove(pkg);
+	}
 
 	var _prewarmed:Bool = false;
 
@@ -934,10 +980,8 @@ class SwfAbcModule {
 			for (s in startScript...sEnd) {
 				var def = scripts[s];
 				if (def != null) {
-					for (exp in def.exportedNames) {
-						if (scriptForExport.get(exp) == def)
-							scriptForExport.remove(exp);
-					}
+					for (exp in def.exportedNames)
+						unregisterExport(exp, def);
 				}
 				scripts[s] = null;
 			}
@@ -1081,8 +1125,7 @@ class SwfAbcModule {
 			};
 			scripts.push(def);
 			for (exp in exports)
-				if (!scriptForExport.exists(exp))
-					scriptForExport.set(exp, def);
+				registerExport(exp, def);
 		}
 	}
 

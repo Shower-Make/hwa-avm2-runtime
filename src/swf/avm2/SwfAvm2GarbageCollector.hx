@@ -115,12 +115,13 @@ class SwfAvm2GarbageCollector {
 		if (vm.jitActiveVec1 != null)
 			enqueueVal(vm.jitActiveVec1);
 		#if hl
-		if (vm.wholeActiveDepth == 0 && vm.wholeGcObjs != null) {
-			var wObjsIdle = vm.wholeGcObjs;
+		if (vm.wholeActiveDepth == 0 && vm.wholeGcObjsByDepth != null) {
+			var byDepthIdle = vm.wholeGcObjsByDepth;
 			for (wd in 0...SwfAvm2Runtime.MAX_WHOLE_DEPTH) {
-				var sPoolBase = SwfAvm2Runtime.WHOLE_SIO_BASE + wd * SwfAvm2Runtime.WHOLE_SIO_STRIDE + 64;
+				var dObjs = byDepthIdle[wd];
+				if (dObjs == null) continue;
 				for (pi in 0...64) {
-					var pr:Dynamic = wObjsIdle[sPoolBase + pi];
+					var pr:Dynamic = dObjs[64 + pi];
 					if (pr != null && Std.isOfType(pr, SwfAvm2Record)) {
 						var pRec:SwfAvm2Record = cast pr;
 						if (!pRec.hasRawValues() && pRec.extTags == null)
@@ -129,21 +130,22 @@ class SwfAvm2GarbageCollector {
 				}
 			}
 		}
-		if (vm.wholeActiveDepth > 0 && vm.wholeGcObjs != null) {
-			var wObjs = vm.wholeGcObjs;
+		if (vm.wholeActiveDepth > 0 && vm.wholeGcObjsByDepth != null) {
+			var byDepth = vm.wholeGcObjsByDepth;
 			for (wd in 0...vm.wholeActiveDepth) {
-				var pBase = wd * SwfAvm2Runtime.WHOLE_ROOT_STRIDE;
+				var wObjs = byDepth[wd];
+				if (wObjs == null) continue;
+				for (i in 0...SwfAvm2Runtime.WHOLE_SIO_STRIDE) {
+					var so:Dynamic = wObjs[i];
+					if (so != null) enqueueVal(so);
+				}
+				var pBase = SwfAvm2Runtime.WHOLE_SIO_STRIDE;
 				var vBase = pBase + SwfAvm2Runtime.WHOLE_ROOT_SLOTS;
-				var sBase = SwfAvm2Runtime.WHOLE_SIO_BASE + wd * SwfAvm2Runtime.WHOLE_SIO_STRIDE;
 				for (i in 0...SwfAvm2Runtime.WHOLE_ROOT_SLOTS) {
 					var po:Dynamic = wObjs[pBase + i];
 					if (po != null) enqueueVal(po);
 					var vo:Dynamic = wObjs[vBase + i];
 					if (vo != null) enqueueVal(vo);
-				}
-				for (i in 0...SwfAvm2Runtime.WHOLE_SIO_STRIDE) {
-					var so:Dynamic = wObjs[sBase + i];
-					if (so != null) enqueueVal(so);
 				}
 			}
 		}
@@ -250,8 +252,9 @@ class SwfAvm2GarbageCollector {
 						dict._gcMark = epoch;
 						for (k in dict.keysList)
 							enqueueVal(k);
-						for (dv in dict.valsList)
-							enqueueVal(dv);
+						for (di in 0...dict.valTags.length)
+							if (dict.valTags[di] == SwfAvm2Value.TAG_OBJ)
+								enqueueVal(dict.valObjs[di]);
 					}
 				} else if (Std.isOfType(v, SwfAvm2Vector)) {
 					var vec:SwfAvm2Vector = cast v;

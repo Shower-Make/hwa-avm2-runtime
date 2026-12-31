@@ -15,6 +15,7 @@ private typedef Drag = {
 class SwfAvm2DisplayQueries {
 	public final renderPeers:Array<SwfAvm2UiPeer> = [];
 	public var invalidated = false;
+	public var activeDragCount(default, null):Int = 0;
 	final drags:Map<Int, Drag> = [];
 
 	public function new() {}
@@ -27,12 +28,16 @@ class SwfAvm2DisplayQueries {
 	public function clear() {
 		renderPeers.resize(0);
 		drags.clear();
+		activeDragCount = 0;
 		invalidated = false;
 	}
 
 	public function remove(peer:SwfAvm2UiPeer) {
 		renderPeers.remove(peer);
-		for (id => d in drags) if (d.target == peer.owner) drags.remove(id);
+		for (id => d in drags) if (d.target == peer.owner) {
+			drags.remove(id);
+			activeDragCount--;
+		}
 	}
 
 	public function render() {
@@ -51,13 +56,17 @@ class SwfAvm2DisplayQueries {
 	function drag(p:SwfAvm2UiPeer, a:Array<Dynamic>, touch:Bool, start:Bool) {
 		var id = touch ? AS.toInt32(a[0]) : -1;
 		if (!start) {
-			if (drags.exists(id) && drags.get(id).target == p.owner) drags.remove(id);
+			if (drags.exists(id) && drags.get(id).target == p.owner) {
+				drags.remove(id);
+				activeDragCount--;
+			}
 			return;
 		}
 		var i = touch ? 1 : 0;
 		var center = a.length > i && AS.truthy(a[i]);
 		var bounds = a.length > i+1 ? Std.downcast(a[i+1], SwfAvm2Record) : null;
 		var pt = parentPoint(p.owner, p.ctx.mouseX, p.ctx.mouseY);
+		if (!drags.exists(id)) activeDragCount++;
 		drags.set(id, {target:p.owner, dx:center ? 0.0 : AS.toNumber(p.owner.get("x")) - pt.gx,
 			dy:center ? 0.0 : AS.toNumber(p.owner.get("y")) - pt.gy,
 			bounds:bounds == null ? null : SwfAvm2Geometry.rectangle(bounds.gx, bounds.gy, bounds.gw, bounds.gh)});

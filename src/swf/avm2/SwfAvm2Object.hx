@@ -1104,6 +1104,8 @@ class SwfAvm2Object {
 			uiPeer = null;
 		}
 		sceneParent = null;
+		if (clip != null && clip.avm2Peer == this)
+			clip.avm2Peer = null;
 		clip = null;
 		if (ownedUiClip != null && !@:privateAccess ownedUiClip.disposed) {
 			ownedUiClip.dispose();

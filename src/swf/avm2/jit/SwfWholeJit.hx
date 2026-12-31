@@ -61,8 +61,11 @@ typedef WholeSiteInfo = {
 	final packages:Null<Array<String>>;
 	final clipReadCode:Int;
 	final clipWriteCode:Int;
+	final clipCallCode:Int;
 	final flags:Int; // bit0=wantRet, bit1=isStrict, bit2=isLexCall, bit3=isStringLen
 	final nameObjConstIdx:Int;
+	var ctrlIcId:Int;
+	var ctrlIcFn:Null<Array<Dynamic>->Dynamic>;
 };
 
 class WholeMethodCompiled {
@@ -93,17 +96,26 @@ class WholeMethodCompiled {
 	public var hasEntryScope:Bool = false;
 	public var hasInnerScopes:Bool = false;
 	public var isVariadic:Bool = false;
+	public static var graphMutationEpoch:Int = 1;
 	public final writtenPropNames:Array<String> = [];
 	public final boundCallees:Array<WholeMethodCompiled> = [];
+	public var cachedHostRef:Null<swf.avm2.ISwfAvm2Host> = null;
+	public var cachedHostFiltered:Bool = false;
+	public var cachedGraphEpoch:Int = -1;
+	public var cachedHostMode:Int = 0;
 
 	public inline function addWrittenProp(name:String):Void {
-		if (name != null && name != "" && !writtenPropNames.contains(name))
+		if (name != null && name != "" && !writtenPropNames.contains(name)) {
 			writtenPropNames.push(name);
+			graphMutationEpoch++;
+		}
 	}
 
 	public inline function addBoundCallee(sub:WholeMethodCompiled):Void {
-		if (sub != null && sub != this && !boundCallees.contains(sub))
+		if (sub != null && sub != this && !boundCallees.contains(sub)) {
 			boundCallees.push(sub);
+			graphMutationEpoch++;
+		}
 	}
 
 	public function new(plan:MixedPlan, rm:SwfRegMethod, cls:Null<AbcClassInfo>, minArgs:Int, minWholeGas:Int, receiverIsClip:Bool) {
@@ -166,6 +178,23 @@ class SwfWholeJit {
 	static inline var SITE_NEW_OBJ_DYN = 36;
 	static inline var SITE_NEW_ARR_DYN = 37;
 	static inline var SITE_CALL_VARARGS = 38;
+	static inline var TYPE_EXACT_NAME = 128; // shared with helper_type_op
+
+	// SwfAvm2TypeOps.matchesTypeName checks these special types before
+	// SwfAvm2Object.className. An object named "Array", for example, is
+	// not necessarily an AS3 array. Leave all of those checks to the VM.
+	static function canMatchExactClassName(name:String):Bool {
+		if (name == null || name.indexOf("::") >= 0 || name.indexOf(".<") >= 0)
+			return false;
+		return switch (name) {
+			case "", "*", "Object", "Boolean", "String", "Number", "int", "uint",
+				"Array", "Function", "Class", "Dictionary", "flash.utils.Dictionary",
+				"RegExp", "Date", "ByteArray", "flash.utils.ByteArray", "IDataInput",
+				"flash.utils.IDataInput", "IDataOutput", "flash.utils.IDataOutput",
+				"Vector", "__AS3__.vec.Vector", "XML", "XMLList": false;
+			default: true;
+		};
+	}
 
 	static inline var WAY_FIXED_SLOT = 1;
 	static inline var WAY_DYN_SHAPE = 2;
@@ -772,6 +801,7 @@ class SwfWholeJit {
 			if (propName == "length") flags |= 8;
 			var nameConstIdx = propName != null ? internObjConst(propName) : -1;
 			var idx = wc.sites.length;
+			var cCall = propName != null ? SwfAvm2DisplayOps.classifyClipNativeCall(propName) : 0;
 			wc.sites.push({
 				siteKind: siteKind,
 				pc: pc,
@@ -781,8 +811,11 @@ class SwfWholeJit {
 				packages: pkgs,
 				clipReadCode: cRead,
 				clipWriteCode: cWrite,
+				clipCallCode: cCall,
 				flags: flags,
-				nameObjConstIdx: nameConstIdx
+				nameObjConstIdx: nameConstIdx,
+				ctrlIcId: -1,
+				ctrlIcFn: null
 			});
 			return idx;
 		}
@@ -1243,9 +1276,15 @@ class SwfWholeJit {
 					stack.push(WKFloat(fr));
 
 				case Op.CONVERT_UINT:
-					var vr = toVReg(stack.pop(), pc, refund);
+					var cuTop = stack.pop();
 					var fr = allocF();
-					emit(R.UNBOX_U, fr, vr, (pc & 0xFFFF) | ((refund & 0xFFFF) << 16));
+					switch (cuTop) {
+						case WKInt(ir) | WKBool(ir):
+							emit(R.U2F, fr, ir, 0);
+						default:
+							var vr = toVReg(cuTop, pc, refund);
+							emit(R.UNBOX_U, fr, vr, (pc & 0xFFFF) | ((refund & 0xFFFF) << 16));
+					}
 					stack.push(WKFloat(fr));
 
 				case Op.CONVERT_BOOL:
@@ -1291,7 +1330,7 @@ class SwfWholeJit {
 					} else {
 						var vr = toVReg(stack.pop(), pc, refund);
 						var sKind = op == Op.IS_TYPE ? SITE_IS_TYPE : (op == Op.AS_TYPE ? SITE_AS_TYPE : SITE_COERCE_TYPE);
-						var sIdx = addWholeSite(sKind, pc, refund, -1, tName, null, 0);
+						var sIdx = addWholeSite(sKind, pc, refund, -1, tName, null, canMatchExactClassName(tName) ? TYPE_EXACT_NAME : 0);
 						if (op == Op.IS_TYPE) {
 							var outB = allocI();
 							emit(R.IS_TYPE, outB, vr, sIdx);
@@ -1351,6 +1390,19 @@ class SwfWholeJit {
 				case Op.OP_SUB, Op.OP_MUL, Op.OP_DIV, Op.OP_MOD:
 					var rhs = stack.pop();
 					var lhs = stack.pop();
+					if (op == Op.OP_MOD && pc + 1 < n && !targets[pc + 1]) {
+						var nextMod = tape[(pc + 1) << 2];
+						if (nextMod == Op.CONVERT_INT || nextMod == Op.CONVERT_UINT || nextMod == Op.OP_BITNOT) {
+							switch ([lhs, rhs]) {
+								case [WKInt(li), WKInt(ri)]:
+									var dModI = allocI();
+									emit(R.MOD_I, dModI, li, ri);
+									stack.push(WKInt(dModI));
+									continue;
+								default:
+							}
+						}
+					}
 					var lF = toFReg(lhs, pc, refund);
 					var rF = toFReg(rhs, pc, refund);
 					var dF = allocF();
@@ -1523,6 +1575,26 @@ class SwfWholeJit {
 					if (nk.match(RLate(_))) {
 						var keyVal = stack.pop();
 						var recvVal = stack.pop();
+						if (pc + 1 < n && !targets[pc + 1]) {
+							var nextLg = tape[(pc + 1) << 2];
+							switch (keyVal) {
+								case WKInt(idxI) if (nextLg == Op.CONVERT_DOUBLE || nextLg == Op.OP_UNPLUS):
+									var rVF = toVReg(recvVal, pc, refund);
+									var sIdxF = addWholeSite(SITE_LATE_GET, pc, refund, a, "", body.namePackages[a], 0);
+									var dLF = allocF();
+									emit(R.LATE_GET_IF, dLF, ((rVF & 0xFFFF) << 16) | (idxI & 0xFFFF), sIdxF);
+									stack.push(WKFloat(dLF));
+									continue;
+								case WKInt(idxI) if (nextLg == Op.CONVERT_INT):
+									var rVI = toVReg(recvVal, pc, refund);
+									var sIdxI = addWholeSite(SITE_LATE_GET, pc, refund, a, "", body.namePackages[a], 0);
+									var dLI = allocI();
+									emit(R.LATE_GET_II, dLI, ((rVI & 0xFFFF) << 16) | (idxI & 0xFFFF), sIdxI);
+									stack.push(WKInt(dLI));
+									continue;
+								default:
+							}
+						}
 						var rV = toVReg(recvVal, pc, refund);
 						var kV = toVReg(keyVal, pc, refund);
 						var sIdx = addWholeSite(SITE_LATE_GET, pc, refund, a, "", body.namePackages[a], 0);
@@ -1607,6 +1679,19 @@ class SwfWholeJit {
 						var valS = stack.pop();
 						var keyS = stack.pop();
 						var recvS = stack.pop();
+						switch ([keyS, valS]) {
+							case [WKInt(idxI), WKFloat(valF)]:
+								var rVF = toVReg(recvS, pc, refund);
+								var sIdxF = addWholeSite(SITE_LATE_SET, pc, refund, a, "", body.namePackages[a], 0);
+								emit(R.LATE_SET_IF, valF, ((rVF & 0xFFFF) << 16) | (idxI & 0xFFFF), sIdxF);
+								continue;
+							case [WKInt(idxI), WKInt(valI)]:
+								var rVI = toVReg(recvS, pc, refund);
+								var sIdxI = addWholeSite(SITE_LATE_SET, pc, refund, a, "", body.namePackages[a], 0);
+								emit(R.LATE_SET_II, valI, ((rVI & 0xFFFF) << 16) | (idxI & 0xFFFF), sIdxI);
+								continue;
+							default:
+						}
 						var rV = toVReg(recvS, pc, refund);
 						var kV = toVReg(keyS, pc, refund);
 						var vV = toVReg(valS, pc, refund);
@@ -2550,6 +2635,10 @@ class SwfWholeJit {
 							var kV = a & 0xFFFF;
 							heapEscapedMask |= (cur[dst] & ALL_SITES) | (cur[rV] & ALL_SITES) | (cur[kV] & ALL_SITES);
 							cannotScalarMask |= (cur[rV] & ALL_SITES);
+						case R.LATE_GET_IF, R.LATE_GET_II, R.LATE_SET_IF, R.LATE_SET_II:
+							var rVT = (a >> 16) & 0xFFFF;
+							cannotScalarMask |= (cur[rVT] & ALL_SITES);
+							heapEscapedMask |= (cur[rVT] & ALL_SITES);
 						case R.RET_V:
 							heapEscapedMask |= (cur[dst] & ALL_SITES);
 						case R.UNBOX_I, R.UNBOX_F, R.UNBOX_U, R.UNBOX_B, R.UNBOX_O,
@@ -2672,6 +2761,8 @@ class SwfWholeJit {
 								if (dst >= 0 && dst < nV) tmpLive[dst] = true;
 								tmpLive[(a >> 16) & 0xFFFF] = true;
 								tmpLive[a & 0xFFFF] = true;
+							case R.LATE_GET_IF, R.LATE_GET_II, R.LATE_SET_IF, R.LATE_SET_II:
+								tmpLive[(a >> 16) & 0xFFFF] = true;
 							case R.DYN_ADD:
 								if (dst >= 0 && dst < nV) tmpLive[dst] = false;
 								tmpLive[a] = true;
@@ -3019,9 +3110,7 @@ class SwfWholeJit {
 				break;
 			}
 		}
-		if (!didSpecialize)
-			return;
-
+		if (didSpecialize) {
 		var code3 = rewriteCodeWithMap(code, function(pc:Int, out:Array<Int>):Void {
 			if (isTarget[pc]) resetKV();
 			var op = code[pc * 4];
@@ -3136,15 +3225,15 @@ class SwfWholeJit {
 				case R.CALL_DYN:
 					pushOp3(out, op, dst, a, bc);
 					resetKV();
-				case R.CONST_I, R.MOV_I, R.ADD_I, R.SUB_I, R.MUL_I, R.AND_I, R.OR_I, R.XOR_I,
+				case R.CONST_I, R.MOV_I, R.ADD_I, R.SUB_I, R.MUL_I, R.MOD_I, R.AND_I, R.OR_I, R.XOR_I,
 					R.SHL_I, R.SHR_I, R.USHR_I, R.NEG_I, R.BITNOT_I, R.NOT_B, R.INCR_I, R.DECR_I,
 					R.SIGN1_I, R.SIGN8_I, R.SIGN16_I, R.F2I, R.CMP_I, R.CMP_F, R.GET_SLOT_I, R.PROP_GET_I,
-					R.UNBOX_B, R.DYN_EQ, R.DYN_CMP, R.STR_EQ, R.IS_TYPE:
+					R.UNBOX_B, R.DYN_EQ, R.DYN_CMP, R.STR_EQ, R.IS_TYPE, R.LATE_GET_II:
 					killUnderlying(1, dst);
 					pushOp3(out, op, dst, a, bc);
 				case R.CONST_F, R.MOV_F, R.I2F, R.U2F, R.ADD_F, R.SUB_F, R.MUL_F, R.DIV_F, R.MOD_F,
 					R.NEG_F, R.MATH_ABS_F, R.MATH_MIN_F, R.MATH_MAX_F, R.MATH_UNARY_F, R.MATH_BINARY_F,
-					R.GET_SLOT_F, R.PROP_GET_F, R.UNBOX_U:
+					R.GET_SLOT_F, R.PROP_GET_F, R.UNBOX_U, R.LATE_GET_IF:
 					killUnderlying(2, dst);
 					pushOp3(out, op, dst, a, bc);
 				case R.CONST_NULL, R.MOV_P, R.CONST_OBJ, R.THIS_P, R.CONVERT_S, R.TYPEOF_S, R.UNBOX_O:
@@ -3156,6 +3245,121 @@ class SwfWholeJit {
 		});
 		rm.code.resize(code3.length);
 		for (ci in 0...code3.length) rm.code[ci] = code3[ci];
+		}
+
+		// Propagate proven Null<Vector.<int/Number/uint>> across ValRegs to strip redundant tag/hl_type/kind guards in LATE_GET_I*/SET_I*
+		if (nV > 0 && rm.code.length > 0) {
+			inline function vecKindFromType(tn:Null<String>):Int {
+				if (tn == null) return 0;
+				return switch (tn) {
+					case "__AS3__.vec.Vector.<int>", "Vector.<int>": 1;
+					case "__AS3__.vec.Vector.<Number>", "Vector.<Number>": 2;
+					case "__AS3__.vec.Vector.<uint>", "Vector.<uint>": 3;
+					default: 0;
+				};
+			}
+			// State per ValReg: 0 = uninitialized/null-only, 1..3 = proven Null<Vector.<T>>, -1 = unknown/mixed
+			var vkState:Array<Int> = [for (_ in 0...nV) 0];
+			inline function mergeVk(dst:Int, k:Int):Bool {
+				if (dst < 0 || dst >= nV || vkState[dst] == -1 || k == 0) return false;
+				if (k < 0) {
+					vkState[dst] = -1;
+					return true;
+				}
+				if (vkState[dst] == 0) {
+					vkState[dst] = k;
+					return true;
+				}
+				if (vkState[dst] != k) {
+					vkState[dst] = -1;
+					return true;
+				}
+				return false;
+			}
+			// Parameter ValRegs occupy 0..numValParams-1 if any param was JDyn -> mark 0..numLocalValRegs conservatively if param
+			var pCnt = wc.rm.body.paramTypeNames != null ? wc.rm.body.paramTypeNames.length : 0;
+			var vParamCursor = 0;
+			for (pi in 0...rm.paramKinds.length) {
+				if (rm.paramKinds[pi] == JitValKind.JDyn) {
+					var pk = pi < pCnt ? vecKindFromType(wc.rm.body.paramTypeNames[pi]) : 0;
+					vkState[vParamCursor] = pk > 0 ? pk : -1;
+					vParamCursor++;
+				}
+			}
+			var nOps = rm.code.length >> 2;
+			var changedVk = true;
+			while (changedVk) {
+				changedVk = false;
+				for (pc in 0...nOps) {
+					var op = rm.code[pc * 4];
+					var dst = rm.code[pc * 4 + 1];
+					var a = rm.code[pc * 4 + 2];
+					var bc = rm.code[pc * 4 + 3];
+					switch (op) {
+						case R.CONST_VAL:
+							if (a != V.TAG_NULL) {
+								if (mergeVk(dst, -1)) changedVk = true;
+							}
+						case R.COERCE_TYPE, R.AS_TYPE:
+							var sIdx = bc & 0xFFFF;
+							var sk = (sIdx >= 0 && sIdx < wc.sites.length) ? vecKindFromType(wc.sites[sIdx].propName) : 0;
+							if (mergeVk(dst, sk > 0 ? sk : -1)) changedVk = true;
+						case R.GET_SLOT_V:
+							var st = (wc.cls != null && wc.cls.slotsById != null) ? wc.cls.slotsById.get(a) : null;
+							var sk = st != null ? vecKindFromType(st.typeName) : 0;
+							if (mergeVk(dst, sk > 0 ? sk : -1)) changedVk = true;
+						case R.MOV_V, R.COERCE_O:
+							var srcK = (a >= 0 && a < nV) ? vkState[a] : -1;
+							if (mergeVk(dst, srcK)) changedVk = true;
+						case R.BOX_I, R.BOX_F, R.BOX_O, R.PROP_GET_V, R.LATE_GET_V, R.LEX_GET_V,
+							R.NEW_REC, R.NEW_ARR, R.DYN_ADD:
+							if (mergeVk(dst, -1)) changedVk = true;
+						case R.CALL_DYN:
+							if (dst >= 0 && dst < nV) {
+								if (mergeVk(dst, -1)) changedVk = true;
+							}
+						default:
+					}
+				}
+			}
+			// Track intra-BB MOV_V copy source so ephemeral temp `v5 = MOV_V(v0)` inherits `vkState[v0]`!
+			var bbAliasV:Array<Int> = [for (vi in 0...nV) vi];
+			inline function resetBbAliasV():Void {
+				for (vi in 0...nV) bbAliasV[vi] = vi;
+			}
+			inline function killBbAliasV(wReg:Int):Void {
+				if (wReg >= 0 && wReg < nV) {
+					bbAliasV[wReg] = wReg;
+					for (vi in 0...nV) if (bbAliasV[vi] == wReg) bbAliasV[vi] = vi;
+				}
+			}
+			for (pc in 0...nOps) {
+				var op = rm.code[pc * 4];
+				var dst = rm.code[pc * 4 + 1];
+				var a = rm.code[pc * 4 + 2];
+				if (op == R.LABEL) {
+					resetBbAliasV();
+				} else if (op == R.MOV_V) {
+					var srcA = (a >= 0 && a < nV) ? bbAliasV[a] : a;
+					killBbAliasV(dst);
+					if (dst >= 0 && dst < nV && srcA >= 0 && srcA < nV) bbAliasV[dst] = srcA;
+				} else if (op == R.LATE_GET_IF || op == R.LATE_GET_II || op == R.LATE_SET_IF || op == R.LATE_SET_II) {
+					var rawRV = (a >> 16) & 0xFFFF;
+					var rV = (rawRV >= 0 && rawRV < nV) ? bbAliasV[rawRV] : rawRV;
+					var kvk = (rV >= 0 && rV < nV) ? vkState[rV] : -1;
+					if (kvk >= 1 && kvk <= 3) {
+						rm.code[pc * 4 + 3] = (rm.code[pc * 4 + 3] & 0x0FFFFFFF) | (kvk << 28);
+					}
+				} else if (op == R.CALL_DYN) {
+					resetBbAliasV();
+				} else if (op == R.CONST_VAL || op == R.COERCE_O || op == R.COERCE_TYPE || op == R.AS_TYPE
+					|| op == R.GET_SLOT_V || op == R.BOX_I || op == R.BOX_F || op == R.BOX_O
+					|| op == R.PROP_GET_V || op == R.LATE_GET_V || op == R.LEX_GET_V
+					|| op == R.NEW_REC || op == R.NEW_ARR || op == R.DYN_ADD) {
+					killBbAliasV(dst);
+				}
+			}
+		}
 	}
 
 	/* =========================================================================
@@ -3243,11 +3447,10 @@ class SwfWholeJit {
 			callNargs = formalCnt + 1;
 		}
 
-		vm.ensureWholeBuffers();
+		var gcObjs = vm.ensureWholeDepthObjs(wDepth);
 		var state = vm.wholeVmStates[wDepth];
 		var shadowMeta = vm.wholeShadowMetas[wDepth];
-		var gcObjs = vm.wholeGcObjs;
-		var sIoOff = SwfAvm2Runtime.WHOLE_SIO_BASE + (wDepth * SwfAvm2Runtime.WHOLE_SIO_STRIDE);
+		var sIoOff = 0;
 
 		var hasHost = vm.host != null;
 		var hMode = 0;
@@ -3394,11 +3597,21 @@ class SwfWholeJit {
 	}
 
 	static inline function computeHostMode(vm:SwfAvm2Runtime, wc:WholeMethodCompiled):Int {
-		if (vm.host == null)
+		var h = vm.host;
+		if (h == null)
 			return 0;
-		if (!vm.hostIsFiltered)
+		var filt = vm.hostIsFiltered;
+		if (!filt)
 			return 1;
-		return hasWatchedWriteInTree(vm, wc, 0) ? 2 : 3;
+		var ep = WholeMethodCompiled.graphMutationEpoch;
+		if (wc.cachedHostRef == h && wc.cachedHostFiltered == filt && wc.cachedGraphEpoch == ep)
+			return wc.cachedHostMode;
+		var mode = hasWatchedWriteInTree(vm, wc, 0) ? 2 : 3;
+		wc.cachedHostRef = h;
+		wc.cachedHostFiltered = filt;
+		wc.cachedGraphEpoch = ep;
+		wc.cachedHostMode = mode;
+		return mode;
 	}
 
 	static function tryWarmCustomParamGuards(vm:SwfAvm2Runtime, wc:WholeMethodCompiled, argBase:Int, nargs:Int):Bool {
@@ -3662,10 +3875,10 @@ class SwfWholeJit {
 	public static function slowCallback(vm:SwfAvm2Runtime, op:Int, methodId:Int, siteIdx:Int, extra:Int):Int {
 		var wDepth = vm.wholeActiveDepth - 1;
 		if (wDepth < 0) return 4;
+		var gcObjs = vm.wholeGcObjsByDepth[wDepth];
 		var state = vm.wholeVmStates[wDepth];
 		var shadowMeta = vm.wholeShadowMetas[wDepth];
-		var gcObjs = vm.wholeGcObjs;
-		var sIoOff = SwfAvm2Runtime.WHOLE_SIO_BASE + (wDepth * SwfAvm2Runtime.WHOLE_SIO_STRIDE);
+		var sIoOff = 0;
 		var bUid = methodId >>> 12;
 		var mSlot = methodId & 0xFFF;
 		var group = (bUid > 0 && bUid < bundleGroups.length) ? bundleGroups[bUid] : vm.wholeActiveGroups[wDepth];
@@ -3697,6 +3910,18 @@ class SwfWholeJit {
 		var inObj2:Dynamic = gcObjs[sIoOff + 2];
 		gcObjs[sIoOff + 1] = null;
 		gcObjs[sIoOff + 2] = null;
+
+		// Pure built-in UI transforms cannot re-enter the VM or bind a clip/slot IC.
+		// Gas and input roots are already synchronized; only dirty state changes.
+		if (op == WSLOW_PROP_SET && inTag1 == V.TAG_OBJ && wc.sites[siteIdx].clipWriteCode != 0
+			&& Std.isOfType(inObj1, SwfAvm2Object)
+			&& SwfAvm2DisplayOps.tryWriteUiNumeric(vm, cast inObj1, wc.sites[siteIdx].clipWriteCode, inTag2, inNum2)) {
+			state.setI32(32, vm.dirtyCounter);
+			state.setI32(48, V.TAG_UNDEFINED);
+			state.setF64(56, 0.0);
+			gcObjs[sIoOff] = null;
+			return 0;
+		}
 
 		var fc = state.getI32(76);
 		if (fc <= 0) fc = 1;
@@ -3741,6 +3966,15 @@ class SwfWholeJit {
 								outTag = rec.getShapeTag(rSlot);
 								outNum = rec.getShapeNum(rSlot);
 								outObj = outTag == V.TAG_OBJ ? rec.getShapeObj(rSlot) : null;
+								handledRec = true;
+							}
+						} else if (rec.controllerHost != null && rec.geomKind == SwfAvm2Record.GEOM_NONE) {
+							var cg = rec.controllerHost.controllerPropertyGet(rec, site.propName);
+							if (cg.handled) {
+								unboxDynamic(cg.value, vm, baseSp);
+								outTag = vm.vTags[baseSp];
+								outNum = vm.vNums[baseSp];
+								outObj = outTag == V.TAG_OBJ ? vm.vObjs[baseSp] : null;
 								handledRec = true;
 							}
 						}
@@ -4368,7 +4602,7 @@ class SwfWholeJit {
 					return;
 				}
 			}
-			if (lateKey == null && obj.clip != null && site.clipReadCode >= 1 && site.clipReadCode <= 9) {
+			if (lateKey == null && obj.clip != null && ((site.clipReadCode >= 1 && site.clipReadCode <= 9) || site.clipReadCode == 11 || site.clipReadCode == 14 || site.clipReadCode == 15)) {
 				SwfSljitNative.bindWholePropWay(wc.bundlePtr, wc.methodSlot, siteIdx, gk, WAY_CLIP_PROP, 0, 0, site.clipReadCode, 0, null);
 				return;
 			}
@@ -4416,7 +4650,7 @@ class SwfWholeJit {
 		}
 		if (cls != null && (cls.methods.exists(propName) || cls.staticSlotsByName.exists(propName) || cls.staticGetters.exists(propName) || cls.staticMethods.exists(propName)))
 			return;
-		if (recv.clip != null && site.clipReadCode >= 1 && site.clipReadCode <= 9) {
+		if (recv.clip != null && ((site.clipReadCode >= 1 && site.clipReadCode <= 9) || site.clipReadCode == 11 || site.clipReadCode == 14 || site.clipReadCode == 15)) {
 			SwfSljitNative.bindWholePropWay(wc.bundlePtr, wc.methodSlot, siteIdx, gk, WAY_CLIP_PROP, 0, 0, site.clipReadCode, 0, null);
 		}
 	}
@@ -4523,6 +4757,19 @@ class SwfWholeJit {
 					}
 					return;
 				}
+				if (!hasDynOverride && !activeRecv.isStaticContainer && !activeRecv.hasMapProps
+					&& (cls == null || (!cls.methods.exists(name) && !cls.getters.exists(name) && !cls.slotsByName.exists(name)))) {
+					if (activeRecv.uiPeer != null) {
+						var ucL = SwfAvm2DisplayOps.classifyUiCall(activeRecv.uiPeer, name);
+						if (ucL != 0 && SwfAvm2DisplayOps.tryExecUiCallFromArena(vm, activeRecv.uiPeer, ucL, dst + 1, argc, dst, wantRet))
+							return;
+					}
+					if (activeRecv.clip != null && site.clipCallCode != 0) {
+						vm.clipCallHits++;
+						SwfAvm2DisplayOps.execClipNativeCallFromArena(vm, activeRecv, site.clipCallCode, dst + 1, argc, dst, wantRet);
+						return;
+					}
+				}
 			}
 			var nk = wc.rm.body.namePool[site.namePoolIdx];
 			var pushedL = false;
@@ -4552,7 +4799,8 @@ class SwfWholeJit {
 					var mMap = cls == null ? null : (obj.isStaticContainer ? cls.staticMethods : cls.methods);
 					var gMap = cls == null ? null : (obj.isStaticContainer ? cls.staticGetters : cls.getters);
 					var mKey = (qualKey != null && mMap != null && mMap.exists(qualKey)) ? qualKey : name;
-					if (!obj.hasDynProp(name) && cls != null && mMap != null && !gMap.exists(mKey) && !gMap.exists(name) && mMap.exists(mKey)
+					var hasObjDyn = obj.hasDynProp(name);
+					if (!hasObjDyn && cls != null && mMap != null && !gMap.exists(mKey) && !gMap.exists(name) && mMap.exists(mKey)
 						&& !(obj.clip != null && @:privateAccess obj.isDeferredHostMethod(name))) {
 						var trait = mMap.get(mKey);
 						tryBindTargetMethodToCallIc(vm, wc, siteIdx, obj, cls, trait.unitIndex, trait.methodIndex);
@@ -4561,6 +4809,55 @@ class SwfWholeJit {
 							vm.vTags[dst] = vm.retTag; vm.vNums[dst] = vm.retNum; vm.vObjs[dst] = vm.retTag == V.TAG_OBJ ? vm.retObj : null;
 						}
 						return;
+					}
+					if (!hasObjDyn && !obj.isStaticContainer && !obj.hasMapProps
+						&& (cls == null || (!cls.methods.exists(name) && !cls.getters.exists(name) && !cls.slotsByName.exists(name)))) {
+						if (obj.uiPeer != null) {
+							var ucM = SwfAvm2DisplayOps.classifyUiCall(obj.uiPeer, name);
+							if (ucM != 0 && SwfAvm2DisplayOps.tryExecUiCallFromArena(vm, obj.uiPeer, ucM, dst + 1, argc, dst, wantRet))
+								return;
+						}
+						if (obj.clip != null && site.clipCallCode != 0) {
+							vm.clipCallHits++;
+							SwfAvm2DisplayOps.execClipNativeCallFromArena(vm, obj, site.clipCallCode, dst + 1, argc, dst, wantRet);
+							return;
+						}
+					}
+				}
+			} else if (Std.isOfType(raw, SwfAvm2Record)) {
+				var recRecv:SwfAvm2Record = cast raw;
+				if (recRecv.geomKind != SwfAvm2Record.GEOM_NONE) {
+					var gKind = swf.avm2.SwfAvm2Geometry.tryCallDirect(recRecv, name, vm.vTags, vm.vNums, vm.vObjs, dst + 1, argc, vm.geomOutBox);
+					if (gKind != 0) {
+						if (wantRet) {
+							if (gKind == 1) { vm.vTags[dst] = V.TAG_NULL; vm.vNums[dst] = 0.0; vm.vObjs[dst] = null; }
+							else if (gKind == 3) { vm.vTags[dst] = V.TAG_BOOL; vm.vNums[dst] = (cast vm.geomOutBox[0] : Bool) ? 1.0 : 0.0; vm.vObjs[dst] = null; }
+							else { vm.vTags[dst] = V.TAG_OBJ; vm.vNums[dst] = 0.0; vm.vObjs[dst] = vm.geomOutBox[0]; }
+						}
+						vm.geomOutBox[0] = null;
+						return;
+					}
+				} else if (recRecv.controllerHost != null) {
+					vm.controllerProbes++;
+					var hasRecShadow = recRecv.hasOwnPropFast(name);
+					if (!hasRecShadow) {
+						var cFn:Null<Array<Dynamic>->Dynamic> = null;
+						if (site.ctrlIcId == recRecv.recordIcId && site.ctrlIcFn != null) {
+							vm.controllerHits++;
+							cFn = site.ctrlIcFn;
+						} else {
+							cFn = recRecv.resolveControllerCallback(name);
+							if (cFn != null) {
+								site.ctrlIcId = recRecv.recordIcId;
+								site.ctrlIcFn = cFn;
+							}
+						}
+						if (cFn != null) {
+							var cRes = cFn(vm.popBoxedArgs(dst + 1, argc));
+							if (wantRet)
+								vm.writeBoxedAt(dst, cRes);
+							return;
+						}
 					}
 				}
 			} else if (Std.isOfType(raw, SwfAvm2Class)) {

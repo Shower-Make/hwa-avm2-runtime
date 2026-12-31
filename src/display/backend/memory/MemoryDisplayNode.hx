@@ -23,6 +23,9 @@ class MemoryDisplayNode implements IDisplayObject {
 	var _visible:Bool = true;
 	var _blendMode:BlendMode = BlendMode.Alpha;
 	var _parent:MemoryDisplayNode;
+	// Reuse the interface view passed into addChildAt. On HashLink converting
+	// the concrete child back to IDisplayNode allocates a new virtual object.
+	var attachedNode:IDisplayNode;
 	final children:Array<MemoryDisplayNode> = [];
 	var localMatrix:Null<Affine2D>;
 	var nodeFilters:INodeFilters;
@@ -74,7 +77,16 @@ class MemoryDisplayNode implements IDisplayObject {
 		return localMatrix == null ? 0.0 : localMatrix.y;
 
 	public function setLocalMatrix(matrix:Null<Affine2D>):Void {
-		localMatrix = matrix == null ? null : MatrixOps.clone(matrix);
+		if (matrix == null) localMatrix = null;
+		else if (localMatrix == null) localMatrix = MatrixOps.clone(matrix);
+		else {
+			localMatrix.a = matrix.a;
+			localMatrix.b = matrix.b;
+			localMatrix.c = matrix.c;
+			localMatrix.d = matrix.d;
+			localMatrix.x = matrix.x;
+			localMatrix.y = matrix.y;
+		}
 	}
 
 	public function setScale(value:Float):Void {
@@ -112,10 +124,11 @@ class MemoryDisplayNode implements IDisplayObject {
 			children.splice(previous, 1);
 			if (index > children.length) index = children.length;
 		} else if (memoryChild._parent != null) {
-			memoryChild._parent.removeChild(memoryChild);
+			memoryChild._parent.removeChild(child);
 		}
 		children.insert(index, memoryChild);
 		memoryChild._parent = this;
+		memoryChild.attachedNode = child;
 	}
 
 	public function removeChild(child:IDisplayNode):Void {
@@ -125,10 +138,11 @@ class MemoryDisplayNode implements IDisplayObject {
 		if (memoryChild._parent != this) return;
 		children.remove(memoryChild);
 		memoryChild._parent = null;
+		memoryChild.attachedNode = null;
 	}
 
 	public function getChildAt(index:Int):IDisplayNode
-		return index < 0 || index >= children.length ? null : children[index];
+		return index < 0 || index >= children.length ? null : children[index].attachedNode;
 
 	public function getChildIndex(child:IDisplayNode):Int {
 		if (child == null) return -1;
@@ -183,7 +197,7 @@ class MemoryDisplayNode implements IDisplayObject {
 	}
 
 	public function remove():Void {
-		if (_parent != null) _parent.removeChild(this);
+		if (_parent != null) _parent.removeChild(attachedNode);
 	}
 
 	public function dispose():Void {

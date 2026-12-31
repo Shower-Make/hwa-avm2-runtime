@@ -305,9 +305,8 @@ class SwfAvm2ArenaOps {
 		}
 		var dict = Std.downcast(obj, SwfAvm2Dictionary);
 		if (dict != null) {
-			vm.refMutatedSinceGc = true;
 			dict.dirtyGen = vm.bumpDirtyGen();
-			dict.set(vm.boxAt(key), vm.boxAt(src));
+			dict.writeFromArena(vm, key, src);
 			return true;
 		}
 		return false;

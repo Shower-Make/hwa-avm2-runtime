@@ -1116,7 +1116,7 @@ private class CaptureContext {
 			var entries:Array<{k:Avm2SnapVal, v:Avm2SnapVal}> = [];
 			dictSnaps.push({dictId: id, weakKeys: dict.weakKeys, entries: entries});
 			for (i in 0...dict.keysList.length)
-				entries.push({k: encode(dict.keysList[i]), v: encode(dict.valsList[i])});
+				entries.push({k: encode(dict.keysList[i]), v: encode(dict.valueAt(i))});
 			return SVDictRef(id);
 		}
 		if (Std.isOfType(v, SwfAvm2VectorType)) {
@@ -1492,7 +1492,7 @@ private class RestoreContext {
 				if (existing == null || existing._snapValidEpoch != validEpoch) {
 					if (existing != null) {
 						if (existing.clip != null && runtime.peers.get(existing.clip) == existing) {
-							runtime.peers.remove(existing.clip);
+							SwfAvm2TimelineHost.unbindClipPeerSlot(runtime, existing.clip, existing);
 							runtime.liveClips--;
 						}
 						var deadUid = existing.clipUid;
@@ -1535,19 +1535,19 @@ private class RestoreContext {
 					if (liveClip != null) {
 						if (!runtime.peers.exists(liveClip))
 							runtime.liveClips++;
-						runtime.peers.set(liveClip, obj);
+						SwfAvm2TimelineHost.bindClipPeerSlot(runtime, liveClip, obj);
 					}
 				} else if (os.clipUid > 0) {
 					runtime.peersByClipUid.set(os.clipUid, obj);
 					if (liveClip != null && obj.clip != liveClip) {
 						if (obj.clip != null && runtime.peers.get(obj.clip) == obj) {
-							runtime.peers.remove(obj.clip);
+							SwfAvm2TimelineHost.unbindClipPeerSlot(runtime, obj.clip, obj);
 							runtime.liveClips--;
 						}
 						obj.clip = liveClip;
 						if (!runtime.peers.exists(liveClip))
 							runtime.liveClips++;
-						runtime.peers.set(liveClip, obj);
+						SwfAvm2TimelineHost.bindClipPeerSlot(runtime, liveClip, obj);
 					}
 				}
 				if (os.namedSlots != null) {

@@ -287,6 +287,29 @@ class SwfAvm2DisplayOps {
 		}
 	}
 
+	/**
+	 * Handle a numeric property write before building a JIT shadow stack. Restrict
+	 * this to built-in peers with no observable lookup, coercion or host callbacks.
+	 * Use the interpreter's scalar path for identical NaN and alpha handling.
+	 */
+	public static function tryWriteUiNumeric(vm:SwfAvm2Runtime, obj:SwfAvm2Object, code:Int, tag:Int, num:Float):Bool {
+		if (vm.host != null || obj.runtime != vm || obj.clip != null || obj.classInfo != null || obj.isStaticContainer
+			|| obj.disposed || obj.hasInstanceAccessors || obj.nameSlots != null || obj == vm.global)
+			return false;
+		var peer = obj.uiPeer;
+		if (peer == null || !peer.useFastUiTransform || !peer.isDisplayPeer() || code < CPROP_X || code > CPROP_ALPHA)
+			return false;
+		if (tag == SwfAvm2Value.TAG_INT)
+			num = Std.int(num);
+		else if (tag != SwfAvm2Value.TAG_FLOAT)
+			return false;
+		// The first six CPROP and UPROP codes denote the same transforms.
+		if (!SwfAvm2TapeExecutor.tryWriteUiPropScalarFast(vm, peer, code, num))
+			return false;
+		obj.dirtyGen = vm.bumpDirtyGen();
+		return true;
+	}
+
 	public static inline function tryWriteUiPropFromArena(vm:SwfAvm2Runtime, peer:SwfAvm2UiPeer, code:Int, vIdx:Int):Bool {
 		var handled = false;
 		if (peer.useFastUiTransform) {

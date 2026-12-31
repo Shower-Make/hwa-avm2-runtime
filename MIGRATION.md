@@ -20,11 +20,17 @@ A host can implement the optional display, resource, media, font, and video capa
 
 The host resource snapshot table serializes owner IDs and stable string identities. Device handles are not snapshot values. Restore validates the snapshot schema and owner references before side effects, restores VM state, then lets the host reconcile all bindings. This does not serialize the existing arbitrary dynamic hostState callback payload.
 
-## WholeJIT 0.2.0 verification
+## Win64 update from the complete runtime package
+
+The package and the desktop checkout both identify as 0.2.0. This integration uses WholeJIT ABI 3. It allocates a separate root array per active depth, adds Dictionary calibration and extends the method header with local register counts. Rebuild the native extension and host bytecode together. With an older native extension, WholeJIT is disabled and typed bundles containing new opcodes fall back.
+
+From Here_We_Are, run the rebuild wrapper above, then run `haxe compile.hxml`, `haxe testing/swf-avm2-flash-compare.hxml` and `hl bin/hl/jit/flash_compare.hl --expect-whole-abi=3`. Run `haxe testing/swf-heaps-preview.hxml` and `hl testing/swf-heaps-preview.hl dump/swf-preview` to capture the local fighter fixtures. Include the host bin/hl/jit directory on PATH when running host tests.
+
+## Earlier WholeJIT 0.2.0 verification (ABI 2)
 
 Full JIT remains enabled by default in desktop HL and the host HL/C builds. The application normally decodes methods at load time and compiles hot methods on demand. Interpreter and typed-only modes are available for comparison at run time. JIT fields and counters are present in all builds.
 
-Rebuild the native extension to use WholeJIT ABI 2. Older extensions can still run supported typed paths with interpreter fallback. The benchmark option --expect-whole-abi=2 checks that the expected native extension was loaded.
+The following measurements used the earlier native extension with WholeJIT ABI 2.
 
 - Desktop HL and Windows and Android HL/C code generation passed. The Windows static executable built with the MSVCRT MinGW-w64 toolchain and opened the SDL window. The host Windows command is build_windows.bat hlc.
 - The host Android build entry accepts --native-only. It built ARM64 libmain.so and verified six exports including avm2_sljit_invoke_whole. APK signing, installation, and device execution were not run. Both static build paths use Python 3 to prepare the missing HashLink SSL archive.

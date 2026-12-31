@@ -8,10 +8,12 @@ import swf.avm2.SwfAvm2ByteArray;
 import swf.avm2.SwfAvm2Dictionary;
 import swf.avm2.SwfAvm2Function;
 import swf.avm2.SwfAvm2Object;
+import swf.avm2.SwfAvm2UiPeer;
 import haxe.Serializer;
 import haxe.Timer;
 import haxe.Unserializer;
 import swf.avm2.SwfAvm2Record;
+import swf.avm2.SwfAvm2Vector.SwfAvm2Vector;
 import swf.avm2.SwfAvm2Snapshot.Avm2VmSnapshot;
 import swf.avm2.SwfAvm2Value;
 import swf.avm2.SwfAvm2Runtime;
@@ -1020,6 +1022,164 @@ class SwfAvm2WholeJitExpansionTest {
 		bLb.addByte(0x48);
 		var mLoopBuildRec = addMeth(bLb.getBytes(), [nStr, nStr, nStr, nInt], nInt, 9);
 
+		// modEdgeAudit(a:int, b:int, nf:Number, mf:Number):Array
+		// Returns [int(a % b), int(a % 12), int(a % 0), int(a % -1), Number(a) % Number(b), nf % mf]
+		var nModEdgeAudit = addQName("modEdgeAudit");
+		var bMod = new BytesBuffer();
+		bMod.addByte(0xD0);
+		bMod.addByte(0x30);
+		// [0] = int(a % b)
+		bMod.addByte(0xD1); bMod.addByte(0xD2); bMod.addByte(0xA4); bMod.addByte(0x73);
+		// [1] = int(a % 12)
+		bMod.addByte(0xD1); bMod.addByte(0x24); bMod.addByte(12); bMod.addByte(0xA4); bMod.addByte(0x73);
+		// [2] = int(a % 0)
+		bMod.addByte(0xD1); bMod.addByte(0x24); bMod.addByte(0); bMod.addByte(0xA4); bMod.addByte(0x73);
+		// [3] = int(a % -1)
+		bMod.addByte(0xD1); bMod.addByte(0x24); bMod.addByte(0xFF); bMod.addByte(0xA4); bMod.addByte(0x73);
+		// [4] = Number(a) % Number(b)
+		bMod.addByte(0xD1); bMod.addByte(0x75); bMod.addByte(0xD2); bMod.addByte(0x75); bMod.addByte(0xA4);
+		// [5] = nf % mf
+		bMod.addByte(0xD3); bMod.addByte(0x62); writeU30(bMod, 4); bMod.addByte(0xA4);
+		bMod.addByte(0x56); writeU30(bMod, 6); // newarray 6
+		bMod.addByte(0x48);
+		var mModEdge = addMeth(bMod.getBytes(), [nInt, nInt, nNum, nNum], nArr, 6);
+
+		// dictNativeBench(dict:*, keys:Array, missKey:*, iters:int):int
+		// reg1=dict, reg2=keys, reg3=missKey, reg4=iters, reg5=acc, reg6=kLen, reg7=i, reg8=k, reg9=nv
+		var nDictNativeBench = addQName("dictNativeBench");
+		var bDnBody = new BytesBuffer();
+		// k = keys[int(i % kLen)]
+		bDnBody.addByte(0xD2);
+		bDnBody.addByte(0x62); writeU30(bDnBody, 7);
+		bDnBody.addByte(0x62); writeU30(bDnBody, 6);
+		bDnBody.addByte(0xA4); // modulo
+		bDnBody.addByte(0x73); // convert_i -> ROP_MOD_I!
+		bDnBody.addByte(0x66); writeU30(bDnBody, 1); // getproperty [late]
+		bDnBody.addByte(0x82); // coerce_a
+		bDnBody.addByte(0x63); writeU30(bDnBody, 8);
+		// nv = ((int(dict[k]) + int(dict[missKey]) + (i & 7) + 1) & 0xFFFF)
+		bDnBody.addByte(0xD1); bDnBody.addByte(0x62); writeU30(bDnBody, 8); bDnBody.addByte(0x66); writeU30(bDnBody, 1); bDnBody.addByte(0x73);
+		bDnBody.addByte(0xD1); bDnBody.addByte(0xD3); bDnBody.addByte(0x66); writeU30(bDnBody, 1); bDnBody.addByte(0x73);
+		bDnBody.addByte(0xC5); // add_i
+		bDnBody.addByte(0x62); writeU30(bDnBody, 7); bDnBody.addByte(0x24); bDnBody.addByte(7); bDnBody.addByte(0xA8); // i & 7
+		bDnBody.addByte(0xC5);
+		bDnBody.addByte(0x24); bDnBody.addByte(1); bDnBody.addByte(0xC5);
+		bDnBody.addByte(0x25); writeU30(bDnBody, 65535); bDnBody.addByte(0xA8); // & 0xFFFF
+		bDnBody.addByte(0x63); writeU30(bDnBody, 9);
+		// dict[k] = nv
+		bDnBody.addByte(0xD1);
+		bDnBody.addByte(0x62); writeU30(bDnBody, 8);
+		bDnBody.addByte(0x62); writeU30(bDnBody, 9);
+		bDnBody.addByte(0x61); writeU30(bDnBody, 1); // setproperty [late]
+		// acc = (acc + nv) & 0x3FFFFFFF
+		bDnBody.addByte(0x62); writeU30(bDnBody, 5);
+		bDnBody.addByte(0x62); writeU30(bDnBody, 9);
+		bDnBody.addByte(0xC5);
+		bDnBody.addByte(0x25); writeU30(bDnBody, 0x3FFFFFFF);
+		bDnBody.addByte(0xA8);
+		bDnBody.addByte(0x63); writeU30(bDnBody, 5);
+		bDnBody.addByte(0xC2); writeU30(bDnBody, 7); // inclocal_i 7
+		var dnBodyBytes = bDnBody.getBytes();
+
+		var bDnCond = new BytesBuffer();
+		bDnCond.addByte(0x62); writeU30(bDnCond, 7);
+		bDnCond.addByte(0x62); writeU30(bDnCond, 4);
+		var dnCondBytes = bDnCond.getBytes();
+
+		var bDn = new BytesBuffer();
+		bDn.addByte(0xD0);
+		bDn.addByte(0x30);
+		bDn.addByte(0x24); bDn.addByte(0); bDn.addByte(0x63); writeU30(bDn, 5); // acc = 0
+		bDn.addByte(0xD2); bDn.addByte(0x66); writeU30(bDn, nLength.asInt()); bDn.addByte(0x73); bDn.addByte(0x63); writeU30(bDn, 6); // kLen
+		bDn.addByte(0x24); bDn.addByte(0); bDn.addByte(0x63); writeU30(bDn, 7); // i = 0
+		bDn.addByte(0x10); writeS24(bDn, dnBodyBytes.length);
+		bDn.addBytes(dnBodyBytes, 0, dnBodyBytes.length);
+		bDn.addBytes(dnCondBytes, 0, dnCondBytes.length);
+		bDn.addByte(0x15); writeS24(bDn, -(dnBodyBytes.length + dnCondBytes.length + 4));
+		bDn.addByte(0x62); writeU30(bDn, 5);
+		bDn.addByte(0x48);
+		var mDictNative = addMeth(bDn.getBytes(), [null, nArr, null, nInt], nInt, 11);
+
+		// vecDynamicBench(vf:*, vi:*, vs:*, iters:int):Number
+		// reg1=vf, reg2=vi, reg3=vs, reg4=iters, reg5=sum(Number), reg6=i(int), reg7=idx(int), reg8=fx(Number), reg9=ix(int)
+		var nVecDynamicBench = addQName("vecDynamicBench");
+		var sTagV = addStr("vtag");
+		abc.floats.push(0.5); var dHalf = new Index<Float>(abc.floats.length);
+		abc.floats.push(0.0); var dZero = new Index<Float>(abc.floats.length);
+		var bVdBody = new BytesBuffer();
+		// idx = i & 15
+		bVdBody.addByte(0x62); writeU30(bVdBody, 6); bVdBody.addByte(0x24); bVdBody.addByte(15); bVdBody.addByte(0xA8); bVdBody.addByte(0x63); writeU30(bVdBody, 7);
+		// fx = Number(vf[idx]) + 0.5
+		bVdBody.addByte(0xD1); bVdBody.addByte(0x62); writeU30(bVdBody, 7); bVdBody.addByte(0x66); writeU30(bVdBody, 1); bVdBody.addByte(0x75);
+		bVdBody.addByte(0x2F); writeU30(bVdBody, dHalf.asInt());
+		bVdBody.addByte(0xA0); bVdBody.addByte(0x75); bVdBody.addByte(0x63); writeU30(bVdBody, 8);
+		// vf[idx] = fx
+		bVdBody.addByte(0xD1); bVdBody.addByte(0x62); writeU30(bVdBody, 7); bVdBody.addByte(0x62); writeU30(bVdBody, 8); bVdBody.addByte(0x61); writeU30(bVdBody, 1);
+		// ix = int(vi[idx]) + 3
+		bVdBody.addByte(0xD2); bVdBody.addByte(0x62); writeU30(bVdBody, 7); bVdBody.addByte(0x66); writeU30(bVdBody, 1); bVdBody.addByte(0x73);
+		bVdBody.addByte(0x24); bVdBody.addByte(3); bVdBody.addByte(0xC5); bVdBody.addByte(0x63); writeU30(bVdBody, 9);
+		// vi[idx] = ix
+		bVdBody.addByte(0xD2); bVdBody.addByte(0x62); writeU30(bVdBody, 7); bVdBody.addByte(0x62); writeU30(bVdBody, 9); bVdBody.addByte(0x61); writeU30(bVdBody, 1);
+		// vs[idx] = "vtag"
+		bVdBody.addByte(0xD3); bVdBody.addByte(0x62); writeU30(bVdBody, 7); bVdBody.addByte(0x2C); writeU30(bVdBody, sTagV.asInt()); bVdBody.addByte(0x61); writeU30(bVdBody, 1);
+		// sum = Number(sum + fx + Number(ix))
+		bVdBody.addByte(0x62); writeU30(bVdBody, 5);
+		bVdBody.addByte(0x62); writeU30(bVdBody, 8);
+		bVdBody.addByte(0xA0); bVdBody.addByte(0x75);
+		bVdBody.addByte(0x62); writeU30(bVdBody, 9); bVdBody.addByte(0x75);
+		bVdBody.addByte(0xA0); bVdBody.addByte(0x75);
+		bVdBody.addByte(0x63); writeU30(bVdBody, 5);
+		bVdBody.addByte(0xC2); writeU30(bVdBody, 6); // inclocal_i 6
+		var vdBodyBytes = bVdBody.getBytes();
+
+		var bVdCond = new BytesBuffer();
+		bVdCond.addByte(0x62); writeU30(bVdCond, 6);
+		bVdCond.addByte(0x62); writeU30(bVdCond, 4);
+		var vdCondBytes = bVdCond.getBytes();
+
+		var bVd = new BytesBuffer();
+		bVd.addByte(0xD0);
+		bVd.addByte(0x30);
+		bVd.addByte(0x2F); writeU30(bVd, dZero.asInt()); bVd.addByte(0x63); writeU30(bVd, 5); // sum = 0.0
+		bVd.addByte(0x24); bVd.addByte(0); bVd.addByte(0x63); writeU30(bVd, 6); // i = 0
+		bVd.addByte(0x10); writeS24(bVd, vdBodyBytes.length);
+		bVd.addBytes(vdBodyBytes, 0, vdBodyBytes.length);
+		bVd.addBytes(vdCondBytes, 0, vdCondBytes.length);
+		bVd.addByte(0x15); writeS24(bVd, -(vdBodyBytes.length + vdCondBytes.length + 4));
+		bVd.addByte(0x62); writeU30(bVd, 5);
+		bVd.addByte(0x48);
+		var mVecDyn = addMeth(bVd.getBytes(), [null, null, null, nInt], nNum, 11);
+
+		// istype, astype and coerce with an immediate QName use a different
+		// lowering path to the late-bound is/as instructions in iterateAndReflect.
+		var nExactType = addQName("exactType");
+		var typeCode = new BytesBuffer();
+		typeCode.addByte(0xD1);
+		typeCode.addByte(0x80); writeU30(typeCode, nSubHero.asInt());
+		typeCode.addByte(0x86); writeU30(typeCode, nSubHero.asInt());
+		typeCode.addByte(0xB2); writeU30(typeCode, nSubHero.asInt());
+		typeCode.addByte(0x73);
+		typeCode.addByte(0x48);
+		var mExactType = addMeth(typeCode.getBytes(), [null], nInt, 2);
+
+		var nIsArray = addQName("isRealArray");
+		var arrayCode = new BytesBuffer();
+		arrayCode.addByte(0xD1);
+		arrayCode.addByte(0xB2); writeU30(arrayCode, nArr.asInt());
+		arrayCode.addByte(0x73);
+		arrayCode.addByte(0x48);
+		var mIsArray = addMeth(arrayCode.getBytes(), [null], nInt, 2);
+
+		var nSetTransform = addQName("setTransform");
+		var transformCode = new BytesBuffer();
+		for (name in ["x", "y", "alpha", "scaleX", "scaleY", "rotation"]) {
+			transformCode.addByte(0xD1);
+			transformCode.addByte(0xD2);
+			transformCode.addByte(0x61); writeU30(transformCode, addQName(name).asInt());
+		}
+		transformCode.addByte(0xD2); transformCode.addByte(0x73); transformCode.addByte(0x48);
+		var mSetTransform = addMeth(transformCode.getBytes(), [null, null], nInt, 3);
+
 		// SubHero.<cinit>: staticCounter = 10;
 		var bSubCinit = new BytesBuffer();
 		bSubCinit.addByte(0xD0);
@@ -1047,7 +1207,13 @@ class SwfAvm2WholeJitExpansionTest {
 				{name: nDynBigObj, slot: 0, kind: FMethod(mDynBigObj, KNormal, false, false), metadatas: null},
 				{name: nBigCall80, slot: 0, kind: FMethod(mBigCall80, KNormal, false, false), metadatas: null},
 				{name: nPolyDynKey, slot: 0, kind: FMethod(mPolyDynKey, KNormal, false, false), metadatas: null},
-				{name: nLoopBuildRec, slot: 0, kind: FMethod(mLoopBuildRec, KNormal, false, false), metadatas: null}
+				{name: nLoopBuildRec, slot: 0, kind: FMethod(mLoopBuildRec, KNormal, false, false), metadatas: null},
+				{name: nModEdgeAudit, slot: 0, kind: FMethod(mModEdge, KNormal, false, false), metadatas: null},
+				{name: nDictNativeBench, slot: 0, kind: FMethod(mDictNative, KNormal, false, false), metadatas: null},
+				{name: nVecDynamicBench, slot: 0, kind: FMethod(mVecDyn, KNormal, false, false), metadatas: null},
+				{name: nExactType, slot: 0, kind: FMethod(mExactType, KNormal, false, false), metadatas: null},
+				{name: nIsArray, slot: 0, kind: FMethod(mIsArray, KNormal, false, false), metadatas: null},
+				{name: nSetTransform, slot: 0, kind: FMethod(mSetTransform, KNormal, false, false), metadatas: null}
 			],
 			namespace: null,
 			isSealed: true,
@@ -1185,7 +1351,7 @@ class SwfAvm2WholeJitExpansionTest {
 			"<iinit>", "get power", "superCombo", "largeDynPast1100", "iterateAndReflect",
 			"mopsConstructApply", "sumRest", "sumArgs", "makeActClosure", "tryCatchLiveLocals",
 			"staticHelper", "staticCompute", "staticDeep", "dynAndBigObjLiteral",
-			"bigCallVarargs", "polyDynamicKeyBench", "loopBuildDynRec"
+			"bigCallVarargs", "polyDynamicKeyBench", "loopBuildDynRec", "modEdgeAudit", "dictNativeBench", "vecDynamicBench"
 		]) {
 			check(subWholeNames.contains(expectedName), 'Whole-Method SLJIT plan list contains $expectedName');
 		}
@@ -1197,7 +1363,6 @@ class SwfAvm2WholeJitExpansionTest {
 		checkEq(eMix.hero.get("bonus"), 15, "<iinit> SubHero bonus == 15");
 		checkEq(eMix.hero.get("power"), 155, "override get power() via GET_SUPER == 120 + 20 + 15");
 		checkEq(eMix.hero.get("power"), eOff.hero.get("power"), "override get power() parity");
-
 		inline function assertDiff(name:String, argsOff:Array<Dynamic>, argsMix:Array<Dynamic>, label:String):Dynamic {
 			var g0Off = eOff.vm.totalInstructionsExecuted;
 			var rOff = eOff.vm.invokeMethodIfPresent(eOff.hero, name, argsOff);
@@ -1211,6 +1376,33 @@ class SwfAvm2WholeJitExpansionTest {
 			checkEq(gasMix, gasOff, '$label exact gas/instruction count parity');
 			return rMix;
 		}
+
+
+		checkEq(assertDiff("exactType", [eOff.hero], [eMix.hero], "exact reference cast"), 1, "subclass exact name");
+		checkEq(assertDiff("exactType", [null], [null], "null reference cast"), 0, "null is not a SubHero");
+		checkEq(assertDiff("isRealArray", [[]], [[]], "native Array"), 1, "real Array matches");
+		var pretendOff = new SwfAvm2Object(eOff.vm, null, null, "Array");
+		var pretendMix = new SwfAvm2Object(eMix.vm, null, null, "Array");
+		checkEq(assertDiff("isRealArray", [pretendOff], [pretendMix], "reserved type name"), 0, "name alone cannot identify Array");
+		function makeBitmap(vm:SwfAvm2Runtime) {
+			var obj = new SwfAvm2Object(vm, null, null, "flash.display.Bitmap");
+			SwfAvm2UiPeer.ensure(null, obj, PK_BITMAP);
+			return obj;
+		}
+		var bmOff = makeBitmap(eOff.vm), bmMix = makeBitmap(eMix.vm);
+		var values:Array<Dynamic> = [37, -1.25, Math.NaN, "42"];
+		for (value in values) {
+			var gen = bmMix.dirtyGen;
+			assertDiff("setTransform", [bmOff, value], [bmMix, value], "Bitmap transform");
+			check(bmMix.dirtyGen > gen && bmMix.uiPeer.uiTransformDirty, "Bitmap transform dirty state");
+			for (name in ["x", "y", "alpha", "scaleX", "scaleY", "rotation"])
+				checkEq(bmMix.get(name), bmOff.get(name), 'Bitmap $name $value');
+		}
+		var calls = 0;
+		bmMix.setters.set("x",new SwfAvm2Function(eMix.vm,null,null,args -> { calls++; return null; }));
+		bmMix.hasInstanceAccessors = true;
+		eMix.vm.invokeMethodIfPresent(eMix.hero, "setTransform", [bmMix, 16]);
+		check(calls == 1 && bmMix.get("x") == 42 && bmMix.get("y") == 16, "setter installed after numeric writes");
 
 		// 1. P0: >1,500-op method with DYN_ADD, DYN_EQ, DYN_CMP past pc >= 1500
 		var rBig1 = assertDiff("largeDynPast1100", [12, 30], [12, 30], "P0 >1500-op numeric DYN ops");
@@ -1448,10 +1640,139 @@ class SwfAvm2WholeJitExpansionTest {
 		Sys.println('  [Bench 10k Late Ops] SwfAvm2Object 3-Key Fixed Traits:     jit=${Math.round(median(fixJitSamples) * 1000) / 1000} ms  (tape=${Math.round(median(fixTapeSamples) * 1000) / 1000} ms)');
 		Sys.println('  [Bench 12k Late Ops] Loop-Local {} 3-Key C Transition:     jit=${Math.round(median(lbJitSamples) * 1000) / 1000} ms  (tape=${Math.round(median(lbTapeSamples) * 1000) / 1000} ms)');
 
+		// 7e. Integer OP_MOD (`ROP_MOD_I` + inline `ROP_MOD_F` + `helper_fmod`), `flash.utils.Dictionary` Native C Fast-Path, and Unboxed `Vector.<T>` Dynamic Indexing!
+		// (a) OP_MOD edge cases: normal positive/negative, % 0 -> NaN / int 0, INT32_MIN % -1 -> -0.0 / int 0, -12 % 12 -> -0.0, -0.0 % 5.0 -> -0.0
+		var modCases:Array<{a:Int, b:Int, nf:Float, mf:Float}> = [
+			{a: 137, b: 12, nf: 7.5, mf: 2.0},
+			{a: -13, b: 5, nf: -7.5, mf: 2.0},
+			{a: -12, b: 12, nf: -0.0, mf: 5.0},
+			{a: 42, b: 0, nf: 5.0, mf: 0.0},
+			{a: -2147483648, b: -1, nf: -2147483648.0, mf: -1.0}
+		];
+		for (mc in modCases) {
+			var g0O = eOff.vm.totalInstructionsExecuted;
+			var arrO:Array<Dynamic> = cast eOff.vm.invokeMethodIfPresent(eOff.hero, "modEdgeAudit", [mc.a, mc.b, mc.nf, mc.mf]);
+			var gDO = eOff.vm.totalInstructionsExecuted - g0O;
+			var g0M = eMix.vm.totalInstructionsExecuted;
+			var arrM:Array<Dynamic> = cast eMix.vm.invokeMethodIfPresent(eMix.hero, "modEdgeAudit", [mc.a, mc.b, mc.nf, mc.mf]);
+			var gDM = eMix.vm.totalInstructionsExecuted - g0M;
+			checkEq(gDM, gDO, 'modEdgeAudit(${mc.a}, ${mc.b}) exact gas parity');
+			for (k in 0...4)
+				checkEq(arrM[k], arrO[k], 'modEdgeAudit(${mc.a}, ${mc.b}) int slot[$k]');
+			for (k in 4...6) {
+				var fO:Float = cast arrO[k];
+				var fM:Float = cast arrM[k];
+				if (Math.isNaN(fO)) {
+					check(Math.isNaN(fM), 'modEdgeAudit(${mc.a}, ${mc.b}) NaN parity slot[$k]');
+				} else {
+					checkEq(fM, fO, 'modEdgeAudit(${mc.a}, ${mc.b}) float value slot[$k]');
+					if (fO == 0.0)
+						checkEq(1.0 / fM, 1.0 / fO, 'modEdgeAudit(${mc.a}, ${mc.b}) signed zero (-0.0 vs +0.0) parity slot[$k]');
+				}
+			}
+		}
+		Sys.println('[PASS] Integer & IEEE-754 OP_MOD Fast-Path (-0.0, NaN on % 0, INT32_MIN % -1, const & dynamic divisors): 100% value & gas parity!');
+
+		// (b) `flash.utils.Dictionary` native C fast-path across SwfAvm2Object, SwfAvm2Record, String (ASCII + CJK), and Int keys (callbacks == 0!)
+		var dictPlan = [for (p in subMj.plans) if (p.method.name == "dictNativeBench") p][0];
+		function makeObjKeyDict(env:{vm:SwfAvm2Runtime, mod:SwfAbcModule, hero:SwfAvm2Object, subStatics:SwfAvm2Object, baseClassObj:Dynamic, domBa:SwfAvm2ByteArray}):{d:SwfAvm2Dictionary, ks:Array<Dynamic>, miss:SwfAvm2Object} {
+			var d = new SwfAvm2Dictionary(false);
+			var ks:Array<Dynamic> = [];
+			for (i in 0...8) {
+				var ko = env.vm.instantiateByName("BaseHero", [i * 10, i]);
+				ks.push(ko);
+				d.set(ko, i * 11 + 3);
+			}
+			var miss = env.vm.instantiateByName("BaseHero", [999, 1]);
+			return {d: d, ks: ks, miss: miss};
+		}
+		var okOff = makeObjKeyDict(eOff);
+		var okMix = makeObjKeyDict(eMix);
+		var okRef = makeObjKeyDict(eOff);
+		checkEq(assertDiff("dictNativeBench", [okOff.d, okOff.ks, okOff.miss, 400], [okMix.d, okMix.ks, okMix.miss, 400], "Dictionary SwfAvm2Object keys"),
+			assertDiff("dictNativeBench", [okOff.d, okOff.ks, okOff.miss, 0], [okMix.d, okMix.ks, okMix.miss, 0], "Dictionary 0-iter") + eOff.vm.invokeMethodIfPresent(eOff.hero, "dictNativeBench", [okRef.d, okRef.ks, okRef.miss, 400]),
+			"Dictionary SwfAvm2Object keys deterministic sum");
+		var cbDict0 = dictPlan.callbacks;
+		eMix.vm.invokeMethodIfPresent(eMix.hero, "dictNativeBench", [okMix.d, okMix.ks, okMix.miss, 2000]);
+		checkEq(dictPlan.callbacks - cbDict0, 0, "Dictionary SwfAvm2Object keys steady-state callbacks == 0");
+
+		function makeRecAndMixDict():{d:SwfAvm2Dictionary, ks:Array<Dynamic>, miss:SwfAvm2Record} {
+			var d = new SwfAvm2Dictionary(false);
+			var ks:Array<Dynamic> = [];
+			for (i in 0...4) {
+				var rk = new SwfAvm2Record();
+				rk.setShapePropUnboxed("id", SwfAvm2Value.TAG_INT, i * 1.0, null);
+				ks.push(rk);
+				d.set(rk, i * 5 + 1);
+			}
+			for (s in ["idle", "宿傩_流光", "afilido_dash", ""]) {
+				ks.push(s);
+				d.set(s, s.length * 7 + 2);
+			}
+			for (ik in [-42, 0, 17, 1024]) {
+				ks.push(ik);
+				d.set(ik, ik + 100);
+			}
+			return {d: d, ks: ks, miss: new SwfAvm2Record()};
+		}
+		var rmOff = makeRecAndMixDict();
+		var rmMix = makeRecAndMixDict();
+		assertDiff("dictNativeBench", [rmOff.d, rmOff.ks, rmOff.miss, 600], [rmMix.d, rmMix.ks, rmMix.miss, 600], "Dictionary mixed Record + CJK String + Int keys");
+		var cbDict1 = dictPlan.callbacks;
+		eMix.vm.invokeMethodIfPresent(eMix.hero, "dictNativeBench", [rmMix.d, rmMix.ks, rmMix.miss, 2000]);
+		checkEq(dictPlan.callbacks - cbDict1, 0, "Dictionary mixed Record/String/Int keys steady-state callbacks == 0");
+		eOff.vm.invokeMethodIfPresent(eOff.hero, "dictNativeBench", [rmOff.d, rmOff.ks, rmOff.miss, 2000]);
+		for (i in 0...rmMix.ks.length)
+			checkEq(rmMix.d.valueAt(i), rmOff.d.valueAt(i), 'Dictionary mixed key[$i] post-2600-op value parity');
+		Sys.println('[PASS] Native C flash.utils.Dictionary Fast-Path (Object / Record / CJK String / Int keys, callbacks=0): 100% value & gas parity!');
+
+		// (c) Unboxed `Vector.<Number>`, `Vector.<int>`, `Vector.<String>` dynamic indexing (`ROP_LATE_GET_IF/II` & `ROP_LATE_SET_IF/II`) + OOB RangeError parity!
+		var vecPlan = [for (p in subMj.plans) if (p.method.name == "vecDynamicBench") p][0];
+		function makeVecPack(rt:SwfAvm2Runtime):{vf:SwfAvm2Vector, vi:SwfAvm2Vector, vs:SwfAvm2Vector} {
+			var vf = new SwfAvm2Vector(rt, "Number", 16, true);
+			var vi = new SwfAvm2Vector(rt, "int", 16, true);
+			var vs = new SwfAvm2Vector(rt, "String", 16, true);
+			for (i in 0...16) {
+				vf.setFloatAt(i, i * 1.25 - 3.0);
+				vi.setIntAt(i, i * 10 - 50);
+				vs.setAt(i, 'init_$i');
+			}
+			return {vf: vf, vi: vi, vs: vs};
+		}
+		var vpOff = makeVecPack(eOff.vm);
+		var vpMix = makeVecPack(eMix.vm);
+		assertDiff("vecDynamicBench", [vpOff.vf, vpOff.vi, vpOff.vs, 512], [vpMix.vf, vpMix.vi, vpMix.vs, 512], "Vector.<Number/int/String> unboxed dynamic indexing");
+		var cbVec0 = vecPlan.callbacks;
+		eMix.vm.invokeMethodIfPresent(eMix.hero, "vecDynamicBench", [vpMix.vf, vpMix.vi, vpMix.vs, 2048]);
+		checkEq(vecPlan.callbacks - cbVec0, 0, "Vector.<Number/int/String> dynamic indexing callbacks == 0");
+		eOff.vm.invokeMethodIfPresent(eOff.hero, "vecDynamicBench", [vpOff.vf, vpOff.vi, vpOff.vs, 2048]);
+		for (i in 0...16) {
+			checkEq(vpMix.vf.getFloatAt(i), vpOff.vf.getFloatAt(i), 'Vector.<Number>[$i] parity');
+			checkEq(vpMix.vi.getIntAt(i), vpOff.vi.getIntAt(i), 'Vector.<int>[$i] parity');
+			checkEq(vpMix.vs.getAt(i), "vtag", 'Vector.<String>[$i] == vtag');
+		}
+		// Out-of-bounds Vector.<Number> (length 4 < 16) must throw RangeError identically!
+		var shortVfOff = new SwfAvm2Vector(eOff.vm, "Number", 4, true);
+		var shortVfMix = new SwfAvm2Vector(eMix.vm, "Number", 4, true);
+		var errOff0 = eOff.vm.errorCount;
+		var errMix0 = eMix.vm.errorCount;
+		eOff.vm.invokeMethodIfPresent(eOff.hero, "vecDynamicBench", [shortVfOff, vpOff.vi, vpOff.vs, 8]);
+		eMix.vm.invokeMethodIfPresent(eMix.hero, "vecDynamicBench", [shortVfMix, vpMix.vi, vpMix.vs, 8]);
+		checkEq(eOff.vm.errorCount - errOff0, 1, "Tape OOB Vector.<Number> recorded 1 RangeError");
+		checkEq(eMix.vm.errorCount - errMix0, 1, "WholeJit OOB Vector.<Number> recorded 1 RangeError");
+		checkEq(eMix.vm.lastError, eOff.vm.lastError, "Out-of-bounds Vector.<Number> dynamic read produced identical RangeError & bytecode offset");
+		Sys.println('[PASS] Unboxed SLJIT Vector.<Number/int/String> Dynamic Indexing & OOB RangeError Parity (callbacks=0): 100% parity!');
+
 		// 8. Whole-VM Snapshot Serialization, Speculative Mutation Across All New WholeJit Paths, Rollback & Deterministic Replay!
 		eMix.vm.globalObject().set("savedCl", clMix);
 		eMix.vm.globalObject().set("savedPolyRec", pRecMix);
 		eMix.vm.globalObject().set("savedPolyObj", pObjMix);
+		eMix.vm.globalObject().set("savedFastDict", rmMix.d);
+		eMix.vm.globalObject().set("savedFastVecF", vpMix.vf);
+		eMix.vm.globalObject().set("savedFastVecI", vpMix.vi);
+		var preDictCjk = rmMix.d.get("宿傩_流光");
+		var preVecF3 = vpMix.vf.getFloatAt(3);
+		var preVecI5 = vpMix.vi.getIntAt(5);
 		var preRecRk5 = eMix.vm.getProperty(pRecMix, "rk5");
 		var preObjDk7 = pObjMix.get("dk7");
 		var preClVal = clMix.call([1]); // mutates activation slot to 160 + 1 + 15 = 176
@@ -1468,6 +1789,8 @@ class SwfAvm2WholeJitExpansionTest {
 		eMix.vm.invokeMethodIfPresent(eMix.hero, "tryCatchLiveLocals", [2, 99]);
 		eMix.vm.invokeMethodIfPresent(eMix.hero, "polyDynamicKeyBench", [pRecMix, recKeys13, 60]);
 		eMix.vm.invokeMethodIfPresent(eMix.hero, "polyDynamicKeyBench", [pObjMix, objKeys12, 60]);
+		eMix.vm.invokeMethodIfPresent(eMix.hero, "dictNativeBench", [rmMix.d, rmMix.ks, rmMix.miss, 80]);
+		eMix.vm.invokeMethodIfPresent(eMix.hero, "vecDynamicBench", [vpMix.vf, vpMix.vi, vpMix.vs, 80]);
 		clMix.call([500]);
 		check(eMix.hero.get("baseHp") != preHp && eMix.subStatics.get("staticCounter") != preCounter && eMix.vm.domainMemory.data.getInt32(8) != preDom8,
 			"Speculative WholeJit mutations dirtied instance, static, DomainMemory & activation state");
@@ -1484,6 +1807,12 @@ class SwfAvm2WholeJitExpansionTest {
 		var restoredObj:SwfAvm2Object = cast eMix.vm.globalObject().get("savedPolyObj");
 		checkEq(eMix.vm.getProperty(restoredRec, "rk5"), preRecRk5, "Rollback restored C-mutated SwfAvm2Record ext slot rk5");
 		checkEq(restoredObj.get("dk7"), preObjDk7, "Rollback restored C-mutated SwfAvm2Object dynamic shape slot dk7");
+		var restoredDict:SwfAvm2Dictionary = cast eMix.vm.globalObject().get("savedFastDict");
+		var restoredVecF:SwfAvm2Vector = cast eMix.vm.globalObject().get("savedFastVecF");
+		var restoredVecI:SwfAvm2Vector = cast eMix.vm.globalObject().get("savedFastVecI");
+		checkEq(restoredDict.get("宿傩_流光"), preDictCjk, "Rollback restored C-mutated SwfAvm2Dictionary CJK entry & open-addressing index");
+		checkEq(restoredVecF.getFloatAt(3), preVecF3, "Rollback restored SLJIT-mutated Vector.<Number>[3]");
+		checkEq(restoredVecI.getIntAt(5), preVecI5, "Rollback restored SLJIT-mutated Vector.<int>[5]");
 
 		// Confirm every SubHero plan actually executed via Whole-Method SLJIT (`plan.entries > 0`)!
 		for (p in subMj.plans) {

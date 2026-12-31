@@ -48,6 +48,29 @@ class SwfMixedJit {
 		return false;
 	}
 
+	/**
+	 * Runtime profitability gate for top-level lazy Tier-2 compilation on timeline/host-attached clips.
+	 * Straight-line `<iinit>` frame-script registrars and loop-free glue scripts with < 4 arithmetic ops
+	 * run faster in zero-FFI `FastTape` (`IC_CLIP_CALL` / `IC_REC_CTRL_CALL`) without C<->Haxe boundary bounce.
+	 */
+	public static function isProfitableLazyClipEntry(body:Avm2DecodedBody, isInitializer:Bool):Bool {
+		var n = body.opCount;
+		if (n < 3 || n > MAX_BODY_OPS) return false;
+		var tape = body.tape;
+		var arith = 0;
+		for (pc in 0...n) {
+			var base = pc << 2;
+			var op = tape[base];
+			if (op == Op.JUMP) {
+				if (tape[base + 1] <= pc) return true;
+			} else if (op == Op.INCR_LOCAL || op == Op.DECR_LOCAL || (op >= Op.OP_NEG && op <= Op.OP_SIGN16)
+				|| (op >= Op.MOPS_LI8 && op <= Op.MOPS_SF64)) {
+				if (++arith >= 4 && !isInitializer) return true;
+			}
+		}
+		return false;
+	}
+
 	public static function compile(module:SwfAbcModule, cls:AbcClassInfo):Null<SwfMixedJit> {
 		var plans:Array<MixedPlan> = [];
 		var seen = new Map<Int, Bool>();

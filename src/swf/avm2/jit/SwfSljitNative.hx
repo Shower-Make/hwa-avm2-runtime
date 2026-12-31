@@ -1,5 +1,6 @@
 package swf.avm2.jit;
 
+import swf.avm2.jit.SwfAbcToHlJit.RegOp;
 import swf.avm2.jit.SwfAbcToHlJit.SwfClassJitBundle;
 import swf.avm2.jit.SwfAbcToHlJit.SwfRegMethod;
 #if hl
@@ -13,7 +14,7 @@ class SwfSljitNative {
 	static var _wholeCalibrated:Bool = false;
 	static var _wholeAbiCompatible:Null<Bool> = null;
 	static inline var WHOLE_ABI_MARKER:String = " | whole-abi=";
-	static inline var WHOLE_ABI_VERSION:Int = 2;
+	static inline var WHOLE_ABI_VERSION:Int = 3;
 	#if hl
 	static var _pinnedWholeGlobals:Null<NativeArray<Dynamic>> = null;
 	#end
@@ -310,7 +311,8 @@ class SwfSljitNative {
 		var sampleXmlList = new swf.avm2.SwfAvm2Xml.SwfAvm2XmlList([]);
 
 		var sampleCls = new swf.avm2.SwfAbcModule.AbcClassInfo(0, 0, 0, "__Calib", "__Calib", null, [], true, false, -1, -1);
-		var pack = new NativeArray<Dynamic>(21);
+		var sampleDict = new swf.avm2.SwfAvm2Dictionary(false);
+		var pack = new NativeArray<Dynamic>(22);
 		pack[0] = sampleObj;
 		pack[1] = sampleRec;
 		pack[2] = sampleShape;
@@ -332,6 +334,7 @@ class SwfSljitNative {
 		pack[18] = "xml";
 		pack[19] = "";
 		pack[20] = sampleCls;
+		pack[21] = sampleDict;
 
 		_pinnedWholeGlobals = pack;
 		_wholeCalibrated = rawCalibrateWholeRuntime(pack);
@@ -404,6 +407,15 @@ class SwfSljitNative {
 		var methods = bundle.methods;
 		if (methods == null || methods.length == 0)
 			return false;
+		if (_wholeAbiCompatible == null)
+			_wholeAbiCompatible = getWholeAbiVersion() == WHOLE_ABI_VERSION;
+		if (!_wholeAbiCompatible) {
+			// The legacy typed backend only understands opcodes through RET_V.
+			for (rm in methods)
+				for (i in 0...(rm.code.length >> 2))
+					if (rm.code[i << 2] > RegOp.RET_V)
+						return false;
+		}
 		// Prewarming can run before the first sealed instance exists. The native
 		// compiler needs the actual HL field offset even for a cold compilation.
 		if (bundle.usesObjRegs && !_calibrated) {
@@ -416,7 +428,7 @@ class SwfSljitNative {
 			return false;
 
 		var dummyBuf = new HlBytes(16);
-		var metaBuf = new HlBytes(12 * 4);
+		var metaBuf = new HlBytes(15 * 4);
 
 		for (idx in 0...methods.length) {
 			var rm:SwfRegMethod = methods[idx];
@@ -436,7 +448,11 @@ class SwfSljitNative {
 			metaBuf.setI32(32, opCount);
 			metaBuf.setI32(36, rm.numPtrRegs);
 			metaBuf.setI32(40, rm.methodNameId);
-			metaBuf.setI32(44, rm.writesAnySlot ? 1 : 0);
+			// Mark the 15-word ABI 3 header. Old bytecode only supplied 12 words.
+			metaBuf.setI32(44, (rm.writesAnySlot ? 1 : 0) | (_wholeAbiCompatible == true ? 0x40000000 : 0));
+			metaBuf.setI32(48, rm.numLocalIntRegs >= 0 ? rm.numLocalIntRegs : rm.numIntRegs);
+			metaBuf.setI32(52, rm.numLocalFloatRegs >= 0 ? rm.numLocalFloatRegs : rm.numFloatRegs);
+			metaBuf.setI32(56, rm.numLocalPtrRegs >= 0 ? rm.numLocalPtrRegs : rm.numPtrRegs);
 
 			var packedParams:Array<Int> = [];
 			for (pi in 0...rm.paramKinds.length) {

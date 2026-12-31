@@ -85,8 +85,13 @@ static int      g_obj_slottags_off    = -1;
 static int      g_obj_slotnums_off    = -1;
 static int      g_obj_slotobjs_off    = -1;
 static int      g_obj_classinfo_off   = -1;
+static int      g_obj_classname_off   = -1;
 static int      g_obj_isstatic_off    = -1;
 static int      g_obj_isevent_off     = -1;
+static int      g_obj_runtime_off     = -1;
+static int      g_obj_disposed_off    = -1;
+static int      g_obj_sceneparent_off = -1;
+static int      g_obj_objid_off       = -1;
 
 static hl_type *g_swf_rec_hl_type     = NULL;
 static int      g_rec_shape_off       = -1;
@@ -98,6 +103,7 @@ static int      g_rec_read_off        = -1;
 static int      g_rec_write_off       = -1;
 static int      g_rec_icid_off        = -1;
 static int      g_rec_dirtygen_off    = -1;
+static int      g_rec_meta_off        = -1;
 static int      g_rec_gx_off          = -1;
 static int      g_rec_gy_off          = -1;
 static int      g_rec_gw_off          = -1;
@@ -132,6 +138,9 @@ static int      g_str_len_off         = -1;
 static int      g_clip_node_off       = -1;
 static int      g_clip_curframe_off   = -1;
 static int      g_clip_frames_off     = -1;
+static int      g_clip_playing_off    = -1;
+static int      g_clip_parent_off     = -1;
+static int      g_clip_avm2peer_off   = -1;
 
 static hl_type *g_mem_node_hl_type    = NULL;
 static int      g_node_x_off          = -1;
@@ -166,6 +175,20 @@ static int      g_vec_fltitems_off    = -1;
 static int      g_vec_objitems_off    = -1;
 static int      g_vec_dirty_off       = -1;
 static int      g_vec_fixed_off       = -1;
+static int      g_vec_fastkind_off    = -1;
+static int      g_vec_typecode_off    = -1;
+
+static hl_type *g_swf_dict_hl_type    = NULL;
+static int      g_dict_keys_off       = -1;
+static int      g_dict_vtags_off      = -1;
+static int      g_dict_vnums_off      = -1;
+static int      g_dict_vobjs_off      = -1;
+static int      g_dict_cap_off        = -1;
+static int      g_dict_mask_off       = -1;
+static int      g_dict_slots_off      = -1;
+static int      g_dict_kinds_off      = -1;
+static int      g_dict_hashes_off     = -1;
+static int      g_dict_dirtygen_off   = -1;
 
 static void    *g_avm2_undef_obj      = NULL;
 static hl_type *g_swf_xml_hl_type     = NULL;
@@ -583,6 +606,26 @@ static sljit_sw SLJIT_FUNC helper_type_op(Avm2SljitCtx *ctx, sljit_sw packedMeth
 	Avm2SljitMethodMeta *m = &ctx->bundle->methods[methodId];
 	WholeSiteMeta *site = &m->wholeSites[siteIdx];
 
+	/* Match the VM's exact qualified name test only. The target is pinned
+	 * with this method. Never cache object pointers, shape IDs or unqualified
+	 * aliases across domains. Subtyping and mismatches need the slow path. */
+	if ((site->flags & 128) && g_obj_classname_off >= 0 && ctx->rvTag[srcV] == AVM2_TAG_OBJ) {
+		void *obj = ctx->rvObj[srcV];
+		if (obj && *(hl_type**)obj == g_swf_obj_hl_type && !*(bool*)((uint8_t*)obj + g_obj_isstatic_off)) {
+			void *name = *(void**)((uint8_t*)obj + g_obj_classname_off);
+			if (name && site->nameStrObj && hl_str_equals(name, site->nameStrObj)) {
+				if (coerceOp == WCOERCE_IS_TYPE) {
+					ctx->ri[dstReg] = 1;
+				} else {
+					ctx->rvTag[dstReg] = AVM2_TAG_OBJ;
+					ctx->rvNum[dstReg] = 0.0;
+					ctx->rvObj[dstReg] = obj;
+				}
+				return 0;
+			}
+		}
+	}
+
 	*(int32_t*)(ctx->vmState + 48) = ctx->rvTag[srcV];
 	*(double*)(ctx->vmState + 56)  = ctx->rvNum[srcV];
 	ctx->slowIoObjs[1]             = ctx->rvObj[srcV];
@@ -789,6 +832,54 @@ static inline bool read_clip_prop_fast(void *objPtr, int code, int32_t *outTag, 
 		*outNum = (double)(*(int32_t*)((uint8_t*)framesObj + g_arr_obj_len_off));
 		*outObj = NULL;
 		return true;
+	}
+	if (code == 11) { /* CPROP_ISPLAYING */
+		*outTag = AVM2_TAG_BOOL;
+		*outNum = (*(bool*)((uint8_t*)clip + g_clip_playing_off)) ? 1.0 : 0.0;
+		*outObj = NULL;
+		return true;
+	}
+	if (code == 14) { /* CPROP_PARENT */
+		void *pClip = *(void**)((uint8_t*)clip + g_clip_parent_off);
+		if (pClip != NULL) {
+			void *pPeer = *(void**)((uint8_t*)pClip + g_clip_avm2peer_off);
+			if (pPeer != NULL && *(hl_type**)pPeer == g_swf_obj_hl_type &&
+			    *(void**)((uint8_t*)pPeer + g_obj_runtime_off) == *(void**)((uint8_t*)objPtr + g_obj_runtime_off) &&
+			    !(*(bool*)((uint8_t*)pPeer + g_obj_disposed_off))) {
+				*outTag = AVM2_TAG_OBJ;
+				*outNum = 0.0;
+				*outObj = pPeer;
+				return true;
+			}
+			return false;
+		}
+		if (*(void**)((uint8_t*)objPtr + g_obj_uipeer_off) == NULL &&
+		    *(void**)((uint8_t*)objPtr + g_obj_sceneparent_off) == NULL) {
+			*outTag = AVM2_TAG_NULL;
+			*outNum = 0.0;
+			*outObj = NULL;
+			return true;
+		}
+		return false;
+	}
+	if (code == 15) { /* CPROP_ROOT */
+		if (*(void**)((uint8_t*)objPtr + g_obj_uipeer_off) != NULL) return false;
+		void *rClip = clip;
+		while (1) {
+			void *nextP = *(void**)((uint8_t*)rClip + g_clip_parent_off);
+			if (nextP == NULL) break;
+			rClip = nextP;
+		}
+		void *rPeer = *(void**)((uint8_t*)rClip + g_clip_avm2peer_off);
+		if (rPeer != NULL && *(hl_type**)rPeer == g_swf_obj_hl_type &&
+		    *(void**)((uint8_t*)rPeer + g_obj_runtime_off) == *(void**)((uint8_t*)objPtr + g_obj_runtime_off) &&
+		    !(*(bool*)((uint8_t*)rPeer + g_obj_disposed_off))) {
+			*outTag = AVM2_TAG_OBJ;
+			*outNum = 0.0;
+			*outObj = rPeer;
+			return true;
+		}
+		return false;
 	}
 	vdynamic *nodeVirt = *(vdynamic**)((uint8_t*)clip + g_clip_node_off);
 	if (nodeVirt == NULL) return false;
@@ -1727,28 +1818,215 @@ static sljit_sw SLJIT_FUNC helper_prop_set(
  * Late Indexed Access (`obj[key]`: `Array`, `Vector`, `Object[String]`, `Record[String]`)
  * ========================================================================= */
 
-static sljit_sw SLJIT_FUNC helper_late_get(
-	Avm2SljitCtx *ctx,
-	sljit_sw packedMethodAndDst,
-	sljit_sw packedRecvAndKey,
-	sljit_sw siteIdx
-) {
-	int methodId = (int)((packedMethodAndDst >> 16) & 0xFFFF);
-	int dstV     = (int)(packedMethodAndDst & 0xFFFF);
-	int recvV    = (int)((packedRecvAndKey >> 16) & 0xFFFF);
-	int keyV     = (int)(packedRecvAndKey & 0xFFFF);
 
+/* =========================================================================
+ * Native C Fast-Path for `flash.utils.Dictionary` (`SwfAvm2Dictionary`)
+ * ========================================================================= */
+
+enum {
+	DICT_CKIND_OBJ = 1,
+	DICT_CKIND_REC = 2,
+	DICT_CKIND_INT = 3,
+	DICT_CKIND_STR = 4
+};
+
+static inline uint32_t dict_fnv1a_hl_str(void *strPtr) {
+	int32_t len = hl_str_len(strPtr);
+	const uint16_t *chars = hl_str_ucs2(strPtr);
+	uint32_t h = 0x811C9DC5u;
+	for (int32_t i = 0; i < len; i++) {
+		h ^= (uint32_t)chars[i];
+		h *= 0x01000193u;
+	}
+	return h;
+}
+
+static inline uint32_t dict_mix_slot(int32_t kind, int32_t id) {
+	uint32_t h = (uint32_t)id ^ ((uint32_t)kind * 0x9E3779B9u);
+	h ^= (h >> 16);
+	h *= 0x85EBCA6Bu;
+	h ^= (h >> 13);
+	return h;
+}
+
+static inline void** c_get_array_obj_data(void *arrPtr, int32_t *outLen) {
+	if (arrPtr == NULL) return NULL;
+	hl_type *t = *(hl_type**)arrPtr;
+	if (t == g_arr_dyn_type) {
+		arrPtr = *(void**)((uint8_t*)arrPtr + g_arr_dyn_inner_off);
+		if (arrPtr == NULL) return NULL;
+		t = *(hl_type**)arrPtr;
+	}
+	if (t != g_arr_obj_type) return NULL;
+	*outLen = *(int32_t*)((uint8_t*)arrPtr + g_arr_obj_len_off);
+	varray *va = *(varray**)((uint8_t*)arrPtr + g_arr_obj_arr_off);
+	return va != NULL ? hl_aptr(va, void*) : NULL;
+}
+
+static inline bool c_classify_dict_key(int kTag, double kNum, void *kObj, int32_t *outKind, int32_t *outHash) {
+	if (kTag == AVM2_TAG_OBJ && kObj != NULL) {
+		hl_type *kt = *(hl_type**)kObj;
+		if (kt == (hl_type*)g_swf_obj_hl_type) {
+			int32_t oid = *(int32_t*)((uint8_t*)kObj + g_obj_objid_off);
+			if (oid <= 0) return false;
+			*outKind = DICT_CKIND_OBJ;
+			*outHash = oid;
+			return true;
+		}
+		if (kt == g_swf_rec_hl_type) {
+			if (g_rec_meta_off < 0 || *(void**)((uint8_t*)kObj + g_rec_meta_off) != NULL)
+				return false;
+			int32_t rid = *(int32_t*)((uint8_t*)kObj + g_rec_icid_off);
+			if (rid <= 0) return false;
+			*outKind = DICT_CKIND_REC;
+			*outHash = rid;
+			return true;
+		}
+		if (kt == g_hl_string_type) {
+			*outKind = DICT_CKIND_STR;
+			*outHash = (int32_t)dict_fnv1a_hl_str(kObj);
+			return true;
+		}
+		return false;
+	}
+	if (kTag == AVM2_TAG_INT) {
+		*outKind = DICT_CKIND_INT;
+		*outHash = (int32_t)kNum;
+		return true;
+	}
+	if (kTag == AVM2_TAG_FLOAT && isfinite(kNum) && kNum >= -2147483648.0 && kNum <= 2147483647.0 && (double)(int32_t)kNum == kNum) {
+		*outKind = DICT_CKIND_INT;
+		*outHash = (int32_t)kNum;
+		return true;
+	}
+	return false;
+}
+
+static inline int32_t c_probe_dict_index(uint8_t *dp, int32_t kind, int32_t hash, void *strKeyObj) {
+	int32_t cap = *(int32_t*)(dp + g_dict_cap_off);
+	if (cap <= 0) return -1;
+	uint32_t mask = (uint32_t)(*(int32_t*)(dp + g_dict_mask_off));
+	void *slotsArr  = *(void**)(dp + g_dict_slots_off);
+	void *kindsArr  = *(void**)(dp + g_dict_kinds_off);
+	void *hashesArr = *(void**)(dp + g_dict_hashes_off);
+	if (!slotsArr || !kindsArr || !hashesArr) return -1;
+	const int32_t *slots  = *(const int32_t**)((uint8_t*)slotsArr + g_arr_i32_bytes_off);
+	const int32_t *kinds  = *(const int32_t**)((uint8_t*)kindsArr + g_arr_i32_bytes_off);
+	const int32_t *hashes = *(const int32_t**)((uint8_t*)hashesArr + g_arr_i32_bytes_off);
+	void **keysData = NULL;
+	int32_t keysLen = 0;
+	if (kind == DICT_CKIND_STR) {
+		keysData = c_get_array_obj_data(*(void**)(dp + g_dict_keys_off), &keysLen);
+		if (keysData == NULL) return -2;
+	}
+	uint32_t pos = dict_mix_slot(kind, hash) & mask;
+	for (int32_t step = 0; step < cap; step++) {
+		int32_t s = slots[pos];
+		if (s == 0) return -1;
+		if (kinds[pos] == kind && hashes[pos] == hash) {
+			int32_t idx = s - 1;
+			if (kind != DICT_CKIND_STR)
+				return idx;
+			if ((uint32_t)idx < (uint32_t)keysLen && is_hl_string(keysData[idx]) && hl_str_equals(keysData[idx], strKeyObj))
+				return idx;
+		}
+		pos = (pos + 1u) & mask;
+	}
+	return -1;
+}
+
+static bool c_dict_fast_read(Avm2SljitCtx *ctx, void *dictObj, int kTag, double kNum, void *kObj, int32_t *outTag, double *outNum, void **outObj) {
+	int32_t kind = 0, hash = 0;
+	if (!c_classify_dict_key(kTag, kNum, kObj, &kind, &hash))
+		return false;
+	uint8_t *dp = (uint8_t*)dictObj;
+	int32_t idx = c_probe_dict_index(dp, kind, hash, kObj);
+	if (idx == -2)
+		return false;
+	if (idx < 0) {
+		*outTag = AVM2_TAG_UNDEFINED;
+		*outNum = 0.0;
+		*outObj = NULL;
+		ctx->wholeFieldHits++;
+		return true;
+	}
+	void *vtArr = *(void**)(dp + g_dict_vtags_off);
+	void *vnArr = *(void**)(dp + g_dict_vnums_off);
+	int32_t vtLen = *(int32_t*)((uint8_t*)vtArr + g_arr_i32_len_off);
+	if ((uint32_t)idx >= (uint32_t)vtLen)
+		return false;
+	int32_t vt = (*(const int32_t**)((uint8_t*)vtArr + g_arr_i32_bytes_off))[idx];
+	double  vn = (*(const double**)((uint8_t*)vnArr + g_arr_f64_bytes_off))[idx];
+	void   *vo = NULL;
+	if (vt == AVM2_TAG_OBJ) {
+		int32_t voLen = 0;
+		void **voData = c_get_array_obj_data(*(void**)(dp + g_dict_vobjs_off), &voLen);
+		if (voData == NULL || (uint32_t)idx >= (uint32_t)voLen)
+			return false;
+		vo = voData[idx];
+	}
+	*outTag = vt;
+	*outNum = vn;
+	*outObj = vo;
+	ctx->wholeFieldHits++;
+	return true;
+}
+
+static bool c_dict_fast_write(Avm2SljitCtx *ctx, void *dictObj, int kTag, double kNum, void *kObj, int vTag, double vNum, void *vObj) {
+	int32_t kind = 0, hash = 0;
+	if (!c_classify_dict_key(kTag, kNum, kObj, &kind, &hash))
+		return false;
+	uint8_t *dp = (uint8_t*)dictObj;
+	int32_t idx = c_probe_dict_index(dp, kind, hash, kObj);
+	if (idx < 0)
+		return false; /* Brand-new key: delegate once to Haxe to append & index! */
+	void *vtArr = *(void**)(dp + g_dict_vtags_off);
+	void *vnArr = *(void**)(dp + g_dict_vnums_off);
+	int32_t vtLen = *(int32_t*)((uint8_t*)vtArr + g_arr_i32_len_off);
+	if ((uint32_t)idx >= (uint32_t)vtLen)
+		return false;
+	int32_t *vtPtr = *(int32_t**)((uint8_t*)vtArr + g_arr_i32_bytes_off);
+	double  *vnPtr = *(double**)((uint8_t*)vnArr + g_arr_f64_bytes_off);
+	int32_t prevTag = vtPtr[idx];
+	if (vTag == AVM2_TAG_OBJ || prevTag == AVM2_TAG_OBJ) {
+		int32_t voLen = 0;
+		void **voData = c_get_array_obj_data(*(void**)(dp + g_dict_vobjs_off), &voLen);
+		if (voData == NULL || (uint32_t)idx >= (uint32_t)voLen)
+			return false;
+		voData[idx] = (vTag == AVM2_TAG_OBJ) ? vObj : NULL;
+		*(int32_t*)(ctx->vmState + 40) = 1;
+	}
+	vtPtr[idx] = vTag;
+	vnPtr[idx] = vNum;
+	int32_t *dc = (int32_t*)(ctx->vmState + 32);
+	*(int32_t*)(dp + g_dict_dirtygen_off) = ++(*dc);
+	return true;
+}
+
+static sljit_sw c_late_get_core(
+	Avm2SljitCtx *ctx,
+	int methodId,
+	sljit_sw siteIdx,
+	int rTag,
+	double rNum,
+	void *rObj,
+	int kTag,
+	double kNum,
+	void *kObj,
+	int32_t *outTag,
+	double *outNum,
+	void **outObj
+) {
 	Avm2SljitMethodMeta *m = &ctx->bundle->methods[methodId];
 	WholeSiteMeta *site = &m->wholeSites[siteIdx];
 
-	int rTag = ctx->rvTag[recvV];
-	void *rObj = rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL;
-	int kTag = ctx->rvTag[keyV];
-	double kNum = ctx->rvNum[keyV];
-	void *kObj = kTag == AVM2_TAG_OBJ ? ctx->rvObj[keyV] : NULL;
-
 	if (rTag == AVM2_TAG_OBJ && rObj != NULL) {
 		hl_type *rt = *(hl_type**)rObj;
+		/* 0. Native C `flash.utils.Dictionary` fast-path (Object, Record, String, Int keys) */
+		if (rt == g_swf_dict_hl_type) {
+			if (c_dict_fast_read(ctx, rObj, kTag, kNum, kObj, outTag, outNum, outObj))
+				return 0;
+		}
 		/* 1. Integer-indexed Array / Vector fast path */
 		if (kTag == AVM2_TAG_INT || (kTag == AVM2_TAG_FLOAT && isfinite(kNum) && (double)(int32_t)kNum == kNum)) {
 			int32_t idx = (int32_t)kNum;
@@ -1760,15 +2038,15 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 						int32_t len = *(int32_t*)((uint8_t*)base + g_arr_i32_len_off);
 						if (idx < len) {
 							int32_t *ptr = *(int32_t**)((uint8_t*)base + g_arr_i32_bytes_off);
-							ctx->rvTag[dstV] = AVM2_TAG_INT;
-							ctx->rvNum[dstV] = (double)ptr[idx];
-							ctx->rvObj[dstV] = NULL;
+							*outTag = AVM2_TAG_INT;
+							*outNum = (double)ptr[idx];
+							*outObj = NULL;
 							ctx->wholeFieldHits++;
 							return 0;
 						}
-						ctx->rvTag[dstV] = AVM2_TAG_UNDEFINED;
-						ctx->rvNum[dstV] = 0.0;
-						ctx->rvObj[dstV] = NULL;
+						*outTag = AVM2_TAG_UNDEFINED;
+						*outNum = 0.0;
+						*outObj = NULL;
 						ctx->wholeFieldHits++;
 						return 0;
 					} else if (bt == g_arr_obj_type) {
@@ -1776,11 +2054,11 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 						if (idx < len) {
 							varray *va = *(varray**)((uint8_t*)base + g_arr_obj_arr_off);
 							void *elem = hl_aptr(va, void*)[idx];
-							unbox_hl_dynamic_to_val(elem, &ctx->rvTag[dstV], &ctx->rvNum[dstV], &ctx->rvObj[dstV]);
+							unbox_hl_dynamic_to_val(elem, outTag, outNum, outObj);
 						} else {
-							ctx->rvTag[dstV] = AVM2_TAG_UNDEFINED;
-							ctx->rvNum[dstV] = 0.0;
-							ctx->rvObj[dstV] = NULL;
+							*outTag = AVM2_TAG_UNDEFINED;
+							*outNum = 0.0;
+							*outObj = NULL;
 						}
 						ctx->wholeFieldHits++;
 						return 0;
@@ -1793,9 +2071,9 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 					int32_t len = *(int32_t*)((uint8_t*)ii + g_arr_i32_len_off);
 					if ((uint32_t)idx < (uint32_t)len) {
 						int32_t *ptr = *(int32_t**)((uint8_t*)ii + g_arr_i32_bytes_off);
-						ctx->rvTag[dstV] = AVM2_TAG_INT;
-						ctx->rvNum[dstV] = (double)ptr[idx];
-						ctx->rvObj[dstV] = NULL;
+						*outTag = AVM2_TAG_INT;
+						*outNum = (double)ptr[idx];
+						*outObj = NULL;
 						ctx->wholeFieldHits++;
 						return 0;
 					}
@@ -1804,9 +2082,9 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 					int32_t len = *(int32_t*)((uint8_t*)fi + g_arr_f64_len_off);
 					if ((uint32_t)idx < (uint32_t)len) {
 						double *ptr = *(double**)((uint8_t*)fi + g_arr_f64_bytes_off);
-						ctx->rvTag[dstV] = AVM2_TAG_FLOAT;
-						ctx->rvNum[dstV] = ptr[idx];
-						ctx->rvObj[dstV] = NULL;
+						*outTag = AVM2_TAG_FLOAT;
+						*outNum = ptr[idx];
+						*outObj = NULL;
 						ctx->wholeFieldHits++;
 						return 0;
 					}
@@ -1818,7 +2096,7 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 						if ((uint32_t)idx < (uint32_t)len) {
 							varray *va = *(varray**)((uint8_t*)base + g_arr_obj_arr_off);
 							void *elem = hl_aptr(va, void*)[idx];
-							unbox_hl_dynamic_to_val(elem, &ctx->rvTag[dstV], &ctx->rvNum[dstV], &ctx->rvObj[dstV]);
+							unbox_hl_dynamic_to_val(elem, outTag, outNum, outObj);
 							ctx->wholeFieldHits++;
 							return 0;
 						}
@@ -1839,18 +2117,18 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 				for (int w = 0; w < 2; w++) {
 					WholePropWay *way = &site->propWays[w];
 					if (way->guardKey == gk && way_key_matches_str(way, kObj)) {
-						if (exec_prop_read_way(ctx, rObj, way, &ctx->rvTag[dstV], &ctx->rvNum[dstV], &ctx->rvObj[dstV]))
+						if (exec_prop_read_way(ctx, rObj, way, outTag, outNum, outObj))
 							return 0;
 					}
 				}
-				if (c_direct_string_prop_read(ctx, site, rObj, rt, gk, kObj, &ctx->rvTag[dstV], &ctx->rvNum[dstV], &ctx->rvObj[dstV]))
+				if (c_direct_string_prop_read(ctx, site, rObj, rt, gk, kObj, outTag, outNum, outObj))
 					return 0;
 			}
 		}
 	}
 
 	*(int32_t*)(ctx->vmState + 48) = rTag;
-	*(double*)(ctx->vmState + 56)  = ctx->rvNum[recvV];
+	*(double*)(ctx->vmState + 56)  = rNum;
 	ctx->slowIoObjs[1]             = rObj;
 	*(int32_t*)(ctx->vmState + 52) = kTag;
 	*(double*)(ctx->vmState + 64)  = kNum;
@@ -1858,37 +2136,112 @@ static sljit_sw SLJIT_FUNC helper_late_get(
 	sljit_sw tr = call_whole_slow_host(ctx, WSLOW_LATE_GET, methodId, (int)siteIdx, 0, site->pc, site->refund);
 	if (tr != 0) return tr;
 	int ot = *(int32_t*)(ctx->vmState + 48);
-	ctx->rvTag[dstV] = ot;
-	ctx->rvNum[dstV] = *(double*)(ctx->vmState + 56);
-	ctx->rvObj[dstV] = ot == AVM2_TAG_OBJ ? ctx->slowIoObjs[0] : NULL;
+	*outTag = ot;
+	*outNum = *(double*)(ctx->vmState + 56);
+	*outObj = ot == AVM2_TAG_OBJ ? ctx->slowIoObjs[0] : NULL;
 	return 0;
 }
 
-static sljit_sw SLJIT_FUNC helper_late_set(
+static sljit_sw SLJIT_FUNC helper_late_get(
 	Avm2SljitCtx *ctx,
-	sljit_sw packedMethodAndVal,
+	sljit_sw packedMethodAndDst,
 	sljit_sw packedRecvAndKey,
 	sljit_sw siteIdx
 ) {
-	int methodId = (int)((packedMethodAndVal >> 16) & 0xFFFF);
-	int valV     = (int)(packedMethodAndVal & 0xFFFF);
+	int methodId = (int)((packedMethodAndDst >> 16) & 0xFFFF);
+	int dstV     = (int)(packedMethodAndDst & 0xFFFF);
 	int recvV    = (int)((packedRecvAndKey >> 16) & 0xFFFF);
 	int keyV     = (int)(packedRecvAndKey & 0xFFFF);
+	int rTag = ctx->rvTag[recvV];
+	int kTag = ctx->rvTag[keyV];
+	return c_late_get_core(ctx, methodId, siteIdx, rTag, ctx->rvNum[recvV], rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL,
+		kTag, ctx->rvNum[keyV], kTag == AVM2_TAG_OBJ ? ctx->rvObj[keyV] : NULL,
+		&ctx->rvTag[dstV], &ctx->rvNum[dstV], &ctx->rvObj[dstV]);
+}
 
+static sljit_sw SLJIT_FUNC helper_late_get_if(
+	Avm2SljitCtx *ctx,
+	sljit_sw packedMethodAndDst,
+	sljit_sw packedRecvAndIdx,
+	sljit_sw siteIdx
+) {
+	int methodId = (int)((packedMethodAndDst >> 16) & 0xFFFF);
+	int dstF     = (int)(packedMethodAndDst & 0xFFFF);
+	int recvV    = (int)((packedRecvAndIdx >> 16) & 0xFFFF);
+	int idxI     = (int)(packedRecvAndIdx & 0xFFFF);
+	int rTag = ctx->rvTag[recvV];
+	int32_t ot = AVM2_TAG_UNDEFINED;
+	double on = 0.0;
+	void *oo = NULL;
+	sljit_sw tr = c_late_get_core(ctx, methodId, siteIdx, rTag, ctx->rvNum[recvV], rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL,
+		AVM2_TAG_INT, (double)ctx->ri[idxI], NULL, &ot, &on, &oo);
+	if (tr != 0) return tr;
+	if (ot == AVM2_TAG_INT || ot == AVM2_TAG_FLOAT || ot == AVM2_TAG_BOOL) { ctx->rf[dstF] = on; return 0; }
+	if (ot == AVM2_TAG_NULL) { ctx->rf[dstF] = 0.0; return 0; }
+	if (ot == AVM2_TAG_UNDEFINED || ot == AVM2_TAG_UNSET) { ctx->rf[dstF] = NAN; return 0; }
+	WholeSiteMeta *site = &ctx->bundle->methods[methodId].wholeSites[siteIdx];
+	*(int32_t*)(ctx->vmState + 48) = ot;
+	*(double*)(ctx->vmState + 56)  = on;
+	ctx->slowIoObjs[1]             = oo;
+	tr = call_whole_slow_host(ctx, WSLOW_COERCE, methodId, -1, WCOERCE_TO_NUMBER, site->pc + 1, site->refund > 0 ? site->refund - 1 : 0);
+	if (tr != 0) return tr;
+	ctx->rf[dstF] = *(double*)(ctx->vmState + 56);
+	return 0;
+}
+
+static sljit_sw SLJIT_FUNC helper_late_get_ii(
+	Avm2SljitCtx *ctx,
+	sljit_sw packedMethodAndDst,
+	sljit_sw packedRecvAndIdx,
+	sljit_sw siteIdx
+) {
+	int methodId = (int)((packedMethodAndDst >> 16) & 0xFFFF);
+	int dstI     = (int)(packedMethodAndDst & 0xFFFF);
+	int recvV    = (int)((packedRecvAndIdx >> 16) & 0xFFFF);
+	int idxI     = (int)(packedRecvAndIdx & 0xFFFF);
+	int rTag = ctx->rvTag[recvV];
+	int32_t ot = AVM2_TAG_UNDEFINED;
+	double on = 0.0;
+	void *oo = NULL;
+	sljit_sw tr = c_late_get_core(ctx, methodId, siteIdx, rTag, ctx->rvNum[recvV], rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL,
+		AVM2_TAG_INT, (double)ctx->ri[idxI], NULL, &ot, &on, &oo);
+	if (tr != 0) return tr;
+	if (ot == AVM2_TAG_INT || ot == AVM2_TAG_BOOL) { ctx->ri[dstI] = (int32_t)on; return 0; }
+	if (ot == AVM2_TAG_FLOAT) { ctx->ri[dstI] = helper_as3_f2i(on); return 0; }
+	if (ot == AVM2_TAG_NULL || ot == AVM2_TAG_UNDEFINED || ot == AVM2_TAG_UNSET) { ctx->ri[dstI] = 0; return 0; }
+	WholeSiteMeta *site = &ctx->bundle->methods[methodId].wholeSites[siteIdx];
+	*(int32_t*)(ctx->vmState + 48) = ot;
+	*(double*)(ctx->vmState + 56)  = on;
+	ctx->slowIoObjs[1]             = oo;
+	tr = call_whole_slow_host(ctx, WSLOW_COERCE, methodId, -1, WCOERCE_TO_INT32, site->pc + 1, site->refund > 0 ? site->refund - 1 : 0);
+	if (tr != 0) return tr;
+	ctx->ri[dstI] = (int32_t)(*(double*)(ctx->vmState + 56));
+	return 0;
+}
+
+static sljit_sw c_late_set_core(
+	Avm2SljitCtx *ctx,
+	int methodId,
+	sljit_sw siteIdx,
+	int rTag,
+	double rNum,
+	void *rObj,
+	int kTag,
+	double kNum,
+	void *kObj,
+	int vTag,
+	double vNum,
+	void *vObj
+) {
 	Avm2SljitMethodMeta *m = &ctx->bundle->methods[methodId];
 	WholeSiteMeta *site = &m->wholeSites[siteIdx];
 
-	int rTag = ctx->rvTag[recvV];
-	void *rObj = rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL;
-	int kTag = ctx->rvTag[keyV];
-	double kNum = ctx->rvNum[keyV];
-	void *kObj = kTag == AVM2_TAG_OBJ ? ctx->rvObj[keyV] : NULL;
-	int vTag = ctx->rvTag[valV];
-	double vNum = ctx->rvNum[valV];
-	void *vObj = vTag == AVM2_TAG_OBJ ? ctx->rvObj[valV] : NULL;
-
 	if (rTag == AVM2_TAG_OBJ && rObj != NULL) {
 		hl_type *rt = *(hl_type**)rObj;
+		if (rt == g_swf_dict_hl_type) {
+			if (c_dict_fast_write(ctx, rObj, kTag, kNum, kObj, vTag, vNum, vObj))
+				return 0;
+		}
 		if (kTag == AVM2_TAG_INT || (kTag == AVM2_TAG_FLOAT && isfinite(kNum) && (double)(int32_t)kNum == kNum)) {
 			int32_t idx = (int32_t)kNum;
 			if (rt == g_arr_dyn_type && idx >= 0 && vTag == AVM2_TAG_INT) {
@@ -1926,6 +2279,30 @@ static sljit_sw SLJIT_FUNC helper_late_set(
 						*(bool*)(vp + g_vec_dirty_off) = true;
 						return 0;
 					}
+				} else if (g_vec_typecode_off >= 0) {
+					int32_t etc = *(int32_t*)(vp + g_vec_typecode_off);
+					bool okElem = false;
+					void *storeElem = NULL;
+					if (etc == AVM2_TYPE_ANY) {
+						if (vTag == AVM2_TAG_OBJ) { storeElem = vObj; okElem = true; }
+						else if (vTag == AVM2_TAG_NULL) { storeElem = NULL; okElem = true; }
+						else if (vTag == AVM2_TAG_UNDEFINED) { storeElem = g_avm2_undef_obj; okElem = true; }
+					} else if (etc == AVM2_TYPE_OBJECT) {
+						if (vTag == AVM2_TAG_OBJ) { storeElem = vObj; okElem = true; }
+						else if (vTag == AVM2_TAG_NULL || vTag == AVM2_TAG_UNDEFINED) { storeElem = NULL; okElem = true; }
+					} else if (etc == AVM2_TYPE_STRING) {
+						if (vTag == AVM2_TAG_NULL || vTag == AVM2_TAG_UNDEFINED) { storeElem = NULL; okElem = true; }
+						else if (vTag == AVM2_TAG_OBJ && is_hl_string(vObj)) { storeElem = vObj; okElem = true; }
+					}
+					if (okElem) {
+						int32_t voLen = 0;
+						void **voData = c_get_array_obj_data(*(void**)(vp + g_vec_objitems_off), &voLen);
+						if (voData != NULL && (uint32_t)idx < (uint32_t)voLen) {
+							voData[idx] = storeElem;
+							*(int32_t*)(ctx->vmState + 40) = 1;
+							return 0;
+						}
+					}
 				}
 			}
 		} else if (kTag == AVM2_TAG_OBJ && is_hl_string(kObj)) {
@@ -1951,7 +2328,7 @@ static sljit_sw SLJIT_FUNC helper_late_set(
 	}
 
 	*(int32_t*)(ctx->vmState + 48) = rTag;
-	*(double*)(ctx->vmState + 56)  = ctx->rvNum[recvV];
+	*(double*)(ctx->vmState + 56)  = rNum;
 	ctx->slowIoObjs[1]             = rObj;
 	*(int32_t*)(ctx->vmState + 52) = kTag;
 	*(double*)(ctx->vmState + 64)  = kNum;
@@ -1960,6 +2337,54 @@ static sljit_sw SLJIT_FUNC helper_late_set(
 	*(double*)(ctx->vmState + 88)  = vNum;
 	ctx->slowIoObjs[3]             = vObj;
 	return call_whole_slow_host(ctx, WSLOW_LATE_SET, methodId, (int)siteIdx, 0, site->pc, site->refund);
+}
+
+static sljit_sw SLJIT_FUNC helper_late_set(
+	Avm2SljitCtx *ctx,
+	sljit_sw packedMethodAndVal,
+	sljit_sw packedRecvAndKey,
+	sljit_sw siteIdx
+) {
+	int methodId = (int)((packedMethodAndVal >> 16) & 0xFFFF);
+	int valV     = (int)(packedMethodAndVal & 0xFFFF);
+	int recvV    = (int)((packedRecvAndKey >> 16) & 0xFFFF);
+	int keyV     = (int)(packedRecvAndKey & 0xFFFF);
+	int rTag = ctx->rvTag[recvV];
+	int kTag = ctx->rvTag[keyV];
+	int vTag = ctx->rvTag[valV];
+	return c_late_set_core(ctx, methodId, siteIdx, rTag, ctx->rvNum[recvV], rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL,
+		kTag, ctx->rvNum[keyV], kTag == AVM2_TAG_OBJ ? ctx->rvObj[keyV] : NULL,
+		vTag, ctx->rvNum[valV], vTag == AVM2_TAG_OBJ ? ctx->rvObj[valV] : NULL);
+}
+
+static sljit_sw SLJIT_FUNC helper_late_set_if(
+	Avm2SljitCtx *ctx,
+	sljit_sw packedMethodAndSrcF,
+	sljit_sw packedRecvAndIdx,
+	sljit_sw siteIdx
+) {
+	int methodId = (int)((packedMethodAndSrcF >> 16) & 0xFFFF);
+	int srcF     = (int)(packedMethodAndSrcF & 0xFFFF);
+	int recvV    = (int)((packedRecvAndIdx >> 16) & 0xFFFF);
+	int idxI     = (int)(packedRecvAndIdx & 0xFFFF);
+	int rTag = ctx->rvTag[recvV];
+	return c_late_set_core(ctx, methodId, siteIdx, rTag, ctx->rvNum[recvV], rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL,
+		AVM2_TAG_INT, (double)ctx->ri[idxI], NULL, AVM2_TAG_FLOAT, ctx->rf[srcF], NULL);
+}
+
+static sljit_sw SLJIT_FUNC helper_late_set_ii(
+	Avm2SljitCtx *ctx,
+	sljit_sw packedMethodAndSrcI,
+	sljit_sw packedRecvAndIdx,
+	sljit_sw siteIdx
+) {
+	int methodId = (int)((packedMethodAndSrcI >> 16) & 0xFFFF);
+	int srcI     = (int)(packedMethodAndSrcI & 0xFFFF);
+	int recvV    = (int)((packedRecvAndIdx >> 16) & 0xFFFF);
+	int idxI     = (int)(packedRecvAndIdx & 0xFFFF);
+	int rTag = ctx->rvTag[recvV];
+	return c_late_set_core(ctx, methodId, siteIdx, rTag, ctx->rvNum[recvV], rTag == AVM2_TAG_OBJ ? ctx->rvObj[recvV] : NULL,
+		AVM2_TAG_INT, (double)ctx->ri[idxI], NULL, AVM2_TAG_INT, (double)ctx->ri[srcI], NULL);
 }
 
 static sljit_sw SLJIT_FUNC helper_lex_get(
@@ -2806,25 +3231,142 @@ static sljit_sw SLJIT_FUNC helper_call_dyn(
 
 	/* 1. Try 4-way C-to-C native dispatch IC! */
 	if (rTag == AVM2_TAG_OBJ && rObj != NULL && *(hl_type**)rObj == (hl_type*)g_swf_obj_hl_type) {
-		int32_t gk = get_swf_obj_guard(rObj);
+		int32_t gk = *(int32_t*)((uint8_t*)rObj + g_obj_icguard_off);
+		if (gk <= 0) gk = *(int32_t*)((uint8_t*)rObj + g_obj_clipguard_off);
 		if (gk > 0) {
 			WholeCallWay *hitWay = NULL;
-			int32_t curVmId = *(int32_t*)(ctx->vmState + 96);
-			int32_t curGGen = *(int32_t*)(ctx->vmState + 100);
-			for (int w = 0; w < 4; w++) {
-				if (site->callWays[w].guardKey == gk) {
-					WholeCallWay *cand = &site->callWays[w];
-					if (cand->expectedGlobalGen == 0 || (cand->expectedVmId == curVmId && cand->expectedGlobalGen == curGGen)) {
-						hitWay = cand;
-						break;
+			if (site->callWays[0].guardKey == gk && site->callWays[0].expectedGlobalGen == 0) {
+				hitWay = &site->callWays[0];
+			} else if (site->callWays[1].guardKey == gk && site->callWays[1].expectedGlobalGen == 0) {
+				hitWay = &site->callWays[1];
+			} else {
+				int32_t curVmId = *(int32_t*)(ctx->vmState + 96);
+				int32_t curGGen = *(int32_t*)(ctx->vmState + 100);
+				for (int w = 0; w < 4; w++) {
+					if (site->callWays[w].guardKey == gk) {
+						WholeCallWay *cand = &site->callWays[w];
+						if (cand->expectedGlobalGen == 0 || (cand->expectedVmId == curVmId && cand->expectedGlobalGen == curGGen)) {
+							hitWay = cand;
+							break;
+						}
 					}
 				}
 			}
 			if (hitWay != NULL && hitWay->bundle != NULL && hitWay->bundle->isAlive) {
 				Avm2SljitBundle *tBundle = hitWay->bundle;
 				Avm2SljitMethodMeta *callee = &tBundle->methods[hitWay->targetMethodId];
-				Avm2ObjJitHdr *tHdr = get_obj_jithdr(rObj);
+				Avm2ObjJitHdr *tHdr = *(Avm2ObjJitHdr**)((uint8_t*)rObj + g_obj_jithdr_off);
 				int32_t curHh = *(int32_t*)(ctx->vmState + 28);
+				/* Ultra-lean direct C-to-SLJIT fast-path for scalar Typed SLJIT callees (`!hitWay->isWhole && callee->numPtrRegs == 0`) */
+				if (!hitWay->isWhole && callee->numPtrRegs == 0 && tHdr != NULL && tHdr->vtableId > 0 && argCnt == callee->paramCount
+				    && (!callee->writesAnySlot || curHh == 0 || (curHh == 3 && ctx->slowIoObjs[63] != NULL))) {
+					int32_t *depthPtr = (int32_t*)(ctx->vmState + 4);
+					int32_t *trapPtr  = (int32_t*)(ctx->vmState + 8);
+					int32_t nextDepth = (*depthPtr) + 1;
+					if (nextDepth > 64 || ctx->cDepth >= 66) {
+						*(int32_t*)(ctx->vmState + 0) += site->refund;
+						*trapPtr = 2;
+						*(int32_t*)(ctx->vmState + 12) = site->pc;
+						return 2;
+					}
+					int32_t *nextRi = ctx->ri + caller->numIntRegs;
+					double  *nextRf = ctx->rf + caller->numFloatRegs;
+					if ((nextRi - ctx->poolI) + callee->numIntRegs >= REG_POOL_CAP ||
+					    (nextRf - ctx->poolF) + callee->numFloatRegs >= REG_POOL_CAP) {
+						*(int32_t*)(ctx->vmState + 0) += site->refund;
+						*trapPtr = 2;
+						*(int32_t*)(ctx->vmState + 12) = site->pc;
+						return 2;
+					}
+					int pI = 0, pF = 0;
+					bool fastOk = true;
+					const int32_t *cArgs = caller->callArgsFlat + argOff;
+					for (int i = 0; i < argCnt; i++) {
+						int pk = callee->paramKinds[i];
+						int32_t enc = cArgs[i];
+						int ak = (enc >> 16) & 0xFF;
+						int ar = enc & 0xFFFF;
+						if (pk == 2) {
+							if (ak == 2 || ak == 4) { nextRi[pI++] = ctx->ri[ar]; continue; }
+							if (ak == 3) { nextRi[pI++] = helper_as3_f2i(ctx->rf[ar]); continue; }
+							if (ak == 13 || ak == 0) {
+								int vt = ctx->rvTag[ar];
+								if (vt == AVM2_TAG_INT || vt == AVM2_TAG_BOOL) { nextRi[pI++] = (int32_t)ctx->rvNum[ar]; continue; }
+								if (vt == AVM2_TAG_FLOAT) { nextRi[pI++] = helper_as3_f2i(ctx->rvNum[ar]); continue; }
+								if (vt == AVM2_TAG_NULL || vt == AVM2_TAG_UNDEFINED || vt == AVM2_TAG_UNSET) { nextRi[pI++] = 0; continue; }
+							}
+						} else if (pk == 3) {
+							if (ak == 3) { nextRf[pF++] = ctx->rf[ar]; continue; }
+							if (ak == 2 || ak == 4) { nextRf[pF++] = (double)ctx->ri[ar]; continue; }
+							if (ak == 13 || ak == 0) {
+								int vt = ctx->rvTag[ar];
+								if (vt == AVM2_TAG_FLOAT || vt == AVM2_TAG_INT || vt == AVM2_TAG_BOOL) { nextRf[pF++] = ctx->rvNum[ar]; continue; }
+								if (vt == AVM2_TAG_NULL) { nextRf[pF++] = 0.0; continue; }
+								if (vt == AVM2_TAG_UNDEFINED || vt == AVM2_TAG_UNSET) { nextRf[pF++] = NAN; continue; }
+							}
+						} else if (pk == 4) {
+							if (ak == 4) { nextRi[pI++] = ctx->ri[ar]; continue; }
+							if (ak == 2) { nextRi[pI++] = ctx->ri[ar] != 0 ? 1 : 0; continue; }
+							if (ak == 3) { double d = ctx->rf[ar]; nextRi[pI++] = (d != 0.0 && !isnan(d)) ? 1 : 0; continue; }
+						}
+						fastOk = false;
+						break;
+					}
+					if (fastOk) {
+						for (int z = pI; z < callee->numLocalIntRegs; z++) nextRi[z] = 0;
+						for (int z = pF; z < callee->numLocalFloatRegs; z++) nextRf[z] = 0.0;
+						int32_t *savedRi   = ctx->ri;
+						double  *savedRf   = ctx->rf;
+						void    *savedThis = ctx->thisObj;
+						int32_t *savedTags = ctx->slotTags;
+						double  *savedNums = ctx->slotNums;
+						ctx->ri       = nextRi;
+						ctx->rf       = nextRf;
+						ctx->thisObj  = rObj;
+						ctx->slotTags = tHdr->slotTags;
+						ctx->slotNums = tHdr->slotNums;
+						ctx->bundle   = tBundle;
+						*depthPtr     = nextDepth;
+
+						ctx->wholeCallHits++;
+						sljit_sw subTrap = callee->fn(ctx);
+
+						*depthPtr     = nextDepth - 1;
+						ctx->ri       = savedRi;
+						ctx->rf       = savedRf;
+						ctx->thisObj  = savedThis;
+						ctx->slotTags = savedTags;
+						ctx->slotNums = savedNums;
+						ctx->bundle   = callerBundle;
+
+						if (callee->writesAnySlot || tHdr->dirtyFlag) {
+							tHdr->dirtyFlag = 0;
+							bump_obj_dirty_c(ctx, rObj);
+						}
+						if (subTrap != 0 || *trapPtr != 0) {
+							if (*trapPtr == 0) *trapPtr = (int32_t)subTrap;
+							*(int32_t*)(ctx->vmState + 0) += site->refund;
+							return *trapPtr;
+						}
+						if (dstReg >= 0 && dstKind != 1) {
+							if (dstKind == 13 || dstKind == 0) {
+								if (callee->retKind == 1) {
+									ctx->rvTag[dstReg] = AVM2_TAG_NULL;
+									ctx->rvNum[dstReg] = 0.0;
+								} else {
+									ctx->rvTag[dstReg] = callee->retTag;
+									ctx->rvNum[dstReg] = *(double*)(ctx->vmState + 16);
+								}
+								ctx->rvObj[dstReg] = NULL;
+							} else {
+								double outN = callee->retKind == 1 ? 0.0 : *(double*)(ctx->vmState + 16);
+								int outT = callee->retKind == 1 ? AVM2_TAG_NULL : callee->retTag;
+								store_call_return_to_dst(ctx, dstReg, dstKind, outT, outN, NULL);
+							}
+						}
+						return 0;
+					}
+				}
 				bool sigOk = tHdr != NULL && (hitWay->isWhole
 					? (tHdr->wholeVtableId > 0 && argCnt >= callee->minArgs && argCnt <= callee->paramCount)
 					: (tHdr->vtableId > 0 && argCnt == callee->paramCount && (!callee->writesAnySlot || curHh == 0 || (curHh == 3 && ctx->slowIoObjs[63] != NULL))));
@@ -2905,8 +3447,8 @@ generic_call_marshal:
 								nextRvObj[z] = NULL;
 							}
 						} else {
-							for (int z = pI; z < callee->numIntRegs; z++) nextRi[z] = 0;
-							for (int z = pF; z < callee->numFloatRegs; z++) nextRf[z] = 0.0;
+							for (int z = pI; z < callee->numLocalIntRegs; z++) nextRi[z] = 0;
+							for (int z = pF; z < callee->numLocalFloatRegs; z++) nextRf[z] = 0.0;
 							for (int z = pP; z < callee->numPtrRegs; z++) nextRp[z] = NULL;
 						}
 
