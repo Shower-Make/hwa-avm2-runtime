@@ -74,4 +74,4 @@ A separate ABI 3 process pass isolates the three inner loops in the synthetic `C
 | Projectile loop, 512 / 1,024 / 2,048 bolts | 76.006 / 142.269 / 271.413 | 153.125 / 296.875 / 562.500 | 2.01x / 2.09x / 2.07x |
 | Particle loop, 2,048 / 4,096 / 8,192 particles | 161.904 / 350.841 / 698.739 | 256.250 / 518.750 / 1,025.000 | 1.58x / 1.48x / 1.47x |
 
-The matrix is a targeted diagnostic workload. It does not represent a complete game and it does not replace the standard mixed arena run. The raw process output is retained in the Here_We_Are checkout under `testing/arena/limit240/other-scenarios/run-20261231-232345/`.
+The matrix is a targeted diagnostic workload. It does not represent a complete game and it does not replace the standard mixed arena run. That capture used HDLL SHA-256 `6f9ebec90b1b5047c5fb060d046ad816d214b88f4aa29e62c4b6e1d800f96f7a`. The final host-synced HDLL was rebuilt as `c3dbdafc0ba6e3452a1c7474eac0fa919613cdaccbaeba0a1951cc819236b4f4` and then passed the expansion suite and standard smoke. The raw process output is retained in the Here_We_Are checkout under `testing/arena/limit240/other-scenarios/run-20261231-232345/`.
