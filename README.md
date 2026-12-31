@@ -34,6 +34,7 @@ hl testing\swf-direct-runtime-jit.hl
 
 - [AVM2 microbenchmarks and WholeJIT 0.2.0 ABI 2 report](docs/evidence/wholejit-20261230/README.md) is historical and should not be read as a report for the current ABI 3 plugin.
 - [ABI 3 microbenchmarks, 240 Hz HWA/Ruffle synthetic stress test, and type-guard A/B](docs/evidence/arena-20261231/README.md) records the current standalone microbenchmarks plus one visible and headless HWA/Ruffle pass. The arena fixture is locally authored and inspired by a dense fighting-game workload. It is not a test of BleachVsNaruto or another complete game.
+- [Queued display-transform bridge follow-up](docs/evidence/arena-20270101/README.md) records the guarded dirty-peer fast path, its regression suites, and the callback reduction observed in the same 240 Hz fixture.
 - [December 29 captures](docs/evidence/flash-compare-20261229) remain historical evidence.
 
 The most recent isolated type-guard A/B ran three processes per plugin. The median headless combat step time went from 21.65 ms on the previous ABI 3 plugin to 0.813 ms on the optimized plugin, with matching gas and state digest. All 352 WholeJIT expansion assertions passed with both plugins. See the linked report for workload scope and file hashes.

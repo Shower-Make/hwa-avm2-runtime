@@ -90,8 +90,28 @@ static int      g_obj_isstatic_off    = -1;
 static int      g_obj_isevent_off     = -1;
 static int      g_obj_runtime_off     = -1;
 static int      g_obj_disposed_off    = -1;
+static int      g_obj_accessors_off   = -1;
+static int      g_obj_nameslots_off   = -1;
 static int      g_obj_sceneparent_off = -1;
 static int      g_obj_objid_off       = -1;
+
+static hl_type *g_swf_ui_peer_hl_type = NULL;
+static int      g_peer_owner_off      = -1;
+static int      g_peer_kind_off       = -1;
+static int      g_peer_usefast_off    = -1;
+static int      g_peer_uidirty_off    = -1;
+static int      g_peer_indirty_off    = -1;
+static int      g_peer_uix_off        = -1;
+static int      g_peer_uiy_off        = -1;
+static int      g_peer_uiscalex_off   = -1;
+static int      g_peer_uiscaley_off   = -1;
+static int      g_peer_uirot_off      = -1;
+static int      g_peer_uialpha_off    = -1;
+
+static hl_type *g_swf_runtime_hl_type = NULL;
+static int      g_runtime_host_off    = -1;
+static int      g_runtime_global_off  = -1;
+static int      g_runtime_uid_off     = -1;
 
 static hl_type *g_swf_rec_hl_type     = NULL;
 static int      g_rec_shape_off       = -1;
@@ -309,6 +329,74 @@ static inline void bump_rec_dirty_c(Avm2SljitCtx *ctx, void *recPtr) {
 	int32_t *dc = (int32_t*)(ctx->vmState + 32);
 	int32_t next = ++(*dc);
 	*(int32_t*)((uint8_t*)recPtr + g_rec_dirtygen_off) = next;
+}
+
+/* Once the Haxe path has queued a DisplayObject transform, subsequent writes
+ * can update the same unboxed peer state without crossing the callback bridge.
+ * The queued peer is already rooted by dirtyTransforms and will be flushed by
+ * the normal UI tick. All offsets and runtime types come from calibration. */
+static inline bool write_queued_ui_peer_prop_fast(
+	Avm2SljitCtx *ctx,
+	void *objPtr,
+	int code,
+	int tag,
+	double num
+) {
+	if (ctx == NULL || objPtr == NULL || code < 1 || code > 6 ||
+	    g_swf_ui_peer_hl_type == NULL || g_swf_runtime_hl_type == NULL ||
+	    g_obj_uipeer_off < 0 || g_obj_runtime_off < 0 || g_obj_clip_off < 0 ||
+	    g_obj_classinfo_off < 0 || g_obj_isstatic_off < 0 || g_obj_disposed_off < 0 ||
+	    g_obj_accessors_off < 0 || g_obj_nameslots_off < 0)
+		return false;
+	if (*(hl_type**)objPtr != (hl_type*)g_swf_obj_hl_type)
+		return false;
+	if (*(void**)((uint8_t*)objPtr + g_obj_clip_off) != NULL ||
+	    *(void**)((uint8_t*)objPtr + g_obj_classinfo_off) != NULL ||
+	    *(bool*)((uint8_t*)objPtr + g_obj_isstatic_off) ||
+	    *(bool*)((uint8_t*)objPtr + g_obj_disposed_off) ||
+	    *(bool*)((uint8_t*)objPtr + g_obj_accessors_off) ||
+	    *(void**)((uint8_t*)objPtr + g_obj_nameslots_off) != NULL)
+		return false;
+
+	void *runtime = *(void**)((uint8_t*)objPtr + g_obj_runtime_off);
+	if (runtime == NULL || *(hl_type**)runtime != (hl_type*)g_swf_runtime_hl_type ||
+	    *(void**)((uint8_t*)runtime + g_runtime_host_off) != NULL ||
+	    *(void**)((uint8_t*)runtime + g_runtime_global_off) == objPtr ||
+	    *(int32_t*)((uint8_t*)runtime + g_runtime_uid_off) != *(int32_t*)(ctx->vmState + 96))
+		return false;
+
+	void *peer = *(void**)((uint8_t*)objPtr + g_obj_uipeer_off);
+	if (peer == NULL || *(hl_type**)peer != (hl_type*)g_swf_ui_peer_hl_type ||
+	    *(void**)((uint8_t*)peer + g_peer_owner_off) != objPtr ||
+	    (*(int32_t*)((uint8_t*)peer + g_peer_kind_off) != 1 &&
+	     *(int32_t*)((uint8_t*)peer + g_peer_kind_off) != 2 &&
+	     *(int32_t*)((uint8_t*)peer + g_peer_kind_off) != 3 &&
+	     *(int32_t*)((uint8_t*)peer + g_peer_kind_off) != 5 &&
+	     *(int32_t*)((uint8_t*)peer + g_peer_kind_off) != 7 &&
+	     *(int32_t*)((uint8_t*)peer + g_peer_kind_off) != 11) ||
+	    !*(bool*)((uint8_t*)peer + g_peer_usefast_off) ||
+	    !*(bool*)((uint8_t*)peer + g_peer_uidirty_off) ||
+	    !*(bool*)((uint8_t*)peer + g_peer_indirty_off))
+		return false;
+
+	if (tag == AVM2_TAG_INT)
+		num = (double)(int32_t)num;
+	else if (tag != AVM2_TAG_FLOAT)
+		return false;
+
+	if (!isnan(num)) {
+		switch (code) {
+			case 1: *(double*)((uint8_t*)peer + g_peer_uix_off) = num; break;
+			case 2: *(double*)((uint8_t*)peer + g_peer_uiy_off) = num; break;
+			case 3: *(double*)((uint8_t*)peer + g_peer_uiscalex_off) = num; break;
+			case 4: *(double*)((uint8_t*)peer + g_peer_uiscaley_off) = num; break;
+			case 5: *(double*)((uint8_t*)peer + g_peer_uirot_off) = num; break;
+			case 6: *(double*)((uint8_t*)peer + g_peer_uialpha_off) = num < 0.0 ? 0.0 : (num > 1.0 ? 1.0 : num); break;
+			default: return false;
+		}
+	}
+	bump_obj_dirty_c(ctx, objPtr);
+	return true;
 }
 
 /* Synchronize active shadow frames into shared metadata buffers & invoke Haxe wholeSlowFn */
@@ -1804,6 +1892,9 @@ static sljit_sw SLJIT_FUNC helper_prop_set(
 				return 0;
 		}
 	}
+	if (rTag == AVM2_TAG_OBJ && rObj != NULL &&
+	    write_queued_ui_peer_prop_fast(ctx, rObj, site->clipWriteCode, vTag, vNum))
+		return 0;
 
 	*(int32_t*)(ctx->vmState + 48) = rTag;
 	*(double*)(ctx->vmState + 56)  = rNum;

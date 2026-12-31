@@ -293,7 +293,8 @@ class SwfSljitNative {
 			_wholeAbiCompatible = getWholeAbiVersion() == WHOLE_ABI_VERSION;
 		if (!_wholeAbiCompatible)
 			return false;
-		var sampleObj = new swf.avm2.SwfAvm2Object(null);
+		var sampleRuntime = new swf.avm2.SwfAvm2Runtime(null);
+		var sampleObj = new swf.avm2.SwfAvm2Object(sampleRuntime);
 		sampleObj.ensureJitHeader();
 		var sampleFn = new swf.avm2.SwfAvm2Function(null, null, null, _ -> null);
 		var fnHdr = new HlBytes(64);
@@ -312,7 +313,9 @@ class SwfSljitNative {
 
 		var sampleCls = new swf.avm2.SwfAbcModule.AbcClassInfo(0, 0, 0, "__Calib", "__Calib", null, [], true, false, -1, -1);
 		var sampleDict = new swf.avm2.SwfAvm2Dictionary(false);
-		var pack = new NativeArray<Dynamic>(22);
+		var sampleUiPeer = new swf.avm2.SwfAvm2UiPeer(null, sampleObj, swf.avm2.SwfAvm2UiPeer.UiPeerKind.PK_DISPLAY);
+		sampleObj.uiPeer = sampleUiPeer;
+		var pack = new NativeArray<Dynamic>(24);
 		pack[0] = sampleObj;
 		pack[1] = sampleRec;
 		pack[2] = sampleShape;
@@ -335,6 +338,8 @@ class SwfSljitNative {
 		pack[19] = "";
 		pack[20] = sampleCls;
 		pack[21] = sampleDict;
+		pack[22] = sampleUiPeer;
+		pack[23] = sampleRuntime;
 
 		_pinnedWholeGlobals = pack;
 		_wholeCalibrated = rawCalibrateWholeRuntime(pack);

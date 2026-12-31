@@ -56,10 +56,12 @@ HL_PRIM void HL_NAME(fill_obj_hdr_ext)(
  *  [12..19] = typeof strings: "undefined", "object", "boolean", "number", "string", "function", "xml", ""
  *  [20] = AbcClassInfo
  *  [21] = SwfAvm2Dictionary
+ *  [22] = SwfAvm2UiPeer
+ *  [23] = SwfAvm2Runtime
  */
 HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	if (g_whole_calibrated) return true;
-	if (samplePack == NULL || samplePack->size < 22) return false;
+	if (samplePack == NULL || samplePack->size < 24) return false;
 	void **sp = hl_aptr(samplePack, void*);
 
 	vdynamic *sObj   = (vdynamic*)sp[0];
@@ -71,8 +73,11 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	vdynamic *sArrI  = (vdynamic*)sp[6];
 	vdynamic *sArrO  = (vdynamic*)sp[7];
 	vdynamic *sVec   = (vdynamic*)sp[8];
+	vdynamic *sPeer  = (vdynamic*)sp[22];
+	vdynamic *sRt    = (vdynamic*)sp[23];
 	if (!sObj || !sRec || !sShape || !sStr || !sClip || !sNode || !sArrI || !sArrO || !sVec)
 		return false;
+	if (!sPeer || !sRt) return false;
 
 	g_swf_obj_hl_type  = sObj->t;
 	g_obj_icguard_off  = find_hl_field_offset(sObj, "icGuardKey");
@@ -93,13 +98,40 @@ HL_PRIM bool HL_NAME(calibrate_whole_runtime)(varray *samplePack) {
 	g_obj_isevent_off     = find_hl_field_offset(sObj, "isEventObject");
 	g_obj_runtime_off     = find_hl_field_offset(sObj, "runtime");
 	g_obj_disposed_off    = find_hl_field_offset(sObj, "disposed");
+	g_obj_accessors_off   = find_hl_field_offset(sObj, "hasInstanceAccessors");
+	g_obj_nameslots_off   = find_hl_field_offset(sObj, "nameSlots");
 	g_obj_sceneparent_off = find_hl_field_offset(sObj, "sceneParent");
 	g_obj_objid_off       = find_hl_field_offset(sObj, "objId");
 	if (g_obj_objid_off < 0 || g_obj_icguard_off < 0 || g_obj_clipguard_off < 0 || g_obj_dirtygen_off < 0 || g_obj_clip_off < 0 || g_obj_uipeer_off < 0 ||
 	    g_obj_shape_off < 0 || g_obj_dyntags_off < 0 || g_obj_dynnums_off < 0 || g_obj_dynobjs_off < 0 ||
 	    g_obj_slottags_off < 0 || g_obj_slotnums_off < 0 || g_obj_slotobjs_off < 0 ||
 	    g_obj_classinfo_off < 0 || g_obj_isstatic_off < 0 || g_obj_isevent_off < 0 ||
-	    g_obj_runtime_off < 0 || g_obj_disposed_off < 0 || g_obj_sceneparent_off < 0)
+	    g_obj_runtime_off < 0 || g_obj_disposed_off < 0 || g_obj_accessors_off < 0 || g_obj_nameslots_off < 0 ||
+	    g_obj_sceneparent_off < 0)
+		return false;
+
+	g_swf_ui_peer_hl_type = sPeer->t;
+	g_peer_owner_off      = find_hl_field_offset(sPeer, "owner");
+	g_peer_kind_off       = find_hl_field_offset(sPeer, "kind");
+	g_peer_usefast_off    = find_hl_field_offset(sPeer, "useFastUiTransform");
+	g_peer_uidirty_off    = find_hl_field_offset(sPeer, "uiTransformDirty");
+	g_peer_indirty_off    = find_hl_field_offset(sPeer, "inDirtyTransforms");
+	g_peer_uix_off        = find_hl_field_offset(sPeer, "uiX");
+	g_peer_uiy_off        = find_hl_field_offset(sPeer, "uiY");
+	g_peer_uiscalex_off   = find_hl_field_offset(sPeer, "uiScaleX");
+	g_peer_uiscaley_off   = find_hl_field_offset(sPeer, "uiScaleY");
+	g_peer_uirot_off      = find_hl_field_offset(sPeer, "uiRotationDeg");
+	g_peer_uialpha_off    = find_hl_field_offset(sPeer, "uiAlpha");
+	if (g_peer_owner_off < 0 || g_peer_kind_off < 0 || g_peer_usefast_off < 0 || g_peer_uidirty_off < 0 || g_peer_indirty_off < 0 ||
+	    g_peer_uix_off < 0 || g_peer_uiy_off < 0 || g_peer_uiscalex_off < 0 || g_peer_uiscaley_off < 0 ||
+	    g_peer_uirot_off < 0 || g_peer_uialpha_off < 0)
+		return false;
+
+	g_swf_runtime_hl_type = sRt->t;
+	g_runtime_host_off    = find_hl_field_offset(sRt, "host");
+	g_runtime_global_off  = find_hl_field_offset(sRt, "global");
+	g_runtime_uid_off     = find_hl_field_offset(sRt, "runtimeUid");
+	if (g_runtime_host_off < 0 || g_runtime_global_off < 0 || g_runtime_uid_off < 0)
 		return false;
 
 	g_swf_rec_hl_type  = sRec->t;
