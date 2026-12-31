@@ -30,6 +30,12 @@ The two runs below use the same SWF and 800x600 scene. The old run is `limit240/
 
 The callback reduction is stable across the two queued-peer visible samples. Wall time is affected by window scheduling and GPU/compositor timing, so this run is evidence of lower VM bridge work rather than a claim of a fixed FPS increase.
 
+## 3000 Hz host scheduler probe
+
+The same 240 Hz SWF was then launched with the HWA host scheduler set to `3000`. The boot log reported `SWF=120 host=3000`, so the host accepted the requested rate. The SWF itself continued to report `hz=240`, as intended. The high-rate probe produced about 3,500 to 3,800 host frames during the same scene, while the three simulation phases and their state checksums stayed unchanged.
+
+For a control, a temporary native build with the queued-peer helper disabled was run with the same `3000` host setting. The optimized and control runs kept the callback difference shown above. Overall wall time did not improve at 3000 Hz because the extra host loop, window scheduling, and rendering work dominate the process. This probe validates that the fast path remains active at a high scheduler rate, while it does not support a general 3000 FPS claim.
+
 ## Headless logic smoke
 
 The same runtime and native plugin ran the 23-row pure-logic fixture without a UI context. Two representative rounds reported median microseconds per step of approximately `13.3 / 110.5 / 0.50` for low, medium, and high loads. The queued display path is inactive in this mode. These runs confirm that the new calibration fields preserve the no-renderer path.
@@ -38,6 +44,8 @@ The same runtime and native plugin ran the 23-row pure-logic fixture without a U
 
 - SWF SHA-256 `73562eebdea079b73aa0a3d52798ed74fd20e8c9ce5d6b5ee90e8900b5cc716c`
 - queued-peer HWA host SHA-256 `54a36c22948d9c11a4b3e8b78f14e6207b4e05235abc2932e510572fcfe29ac2`
-- final HDLL SHA-256 `db08ac9086dd9c4b0d4628b151ddc2dbeba56de91bb5595de1c1c54d906b09a6`
+- 3000 Hz optimized probe HDLL SHA-256 `04726cfc99cdfd292deac42e11e118f48ee8a50fed4a5872dae2f89d1243d0fa`
+- 3000 Hz control HDLL SHA-256 `91258bd147bc296b6d54a953b5ccf7de150b34f119e570068672be4193c7ea6e`
+- final rebuilt HDLL SHA-256 `3bcdf7d87d7de6bfd0a99975d13c03404c43c1382246cfca21396050b55e9613`
 
 The benchmark scripts and raw process logs remain in the sibling `Here_We_Are/testing/arena/limit240` checkout.
