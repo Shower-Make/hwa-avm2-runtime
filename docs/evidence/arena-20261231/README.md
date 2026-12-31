@@ -63,3 +63,15 @@ The type-guard change only takes exact, safe type-name cases. Special types, sub
 - The raw six-row visual/headless summary is [`summary.csv`](summary.csv). The originating host files are `Here_We_Are/testing/arena/limit240/steady/visible/5/` and `Here_We_Are/testing/arena/limit240/cpu/5/`. The runtime expansion suite log is `Here_We_Are/testing/arena/limit240/checks/swf-avm2-whole-jit-expansion.log`.
 
 The scene models dense integer combat, collision loops, projectiles, particles, bitmap poses, afterimages, camera movement, and HUD transforms. It does not exercise the original game scripts, art, audio, network rollback, or complete timeline behavior. Results characterize this fixture and this machine only.
+
+## Additional headless workload matrix
+
+A separate ABI 3 process pass isolates the three inner loops in the synthetic `Combat` fixture. It uses the same ActionScript implementation and fresh HWA/Ruffle processes, with five timing samples per level. Values below are median microseconds per simulation step.
+
+| Workload | HWA | Ruffle | HWA/Ruffle |
+|---|---:|---:|---:|
+| Actor collision, 64 / 128 / 192 actors | 135.461 / 421.638 / 868.125 | 369.792 / 1,270.833 / 2,708.333 | 2.73x / 3.01x / 3.12x |
+| Projectile loop, 512 / 1,024 / 2,048 bolts | 76.006 / 142.269 / 271.413 | 153.125 / 296.875 / 562.500 | 2.01x / 2.09x / 2.07x |
+| Particle loop, 2,048 / 4,096 / 8,192 particles | 161.904 / 350.841 / 698.739 | 256.250 / 518.750 / 1,025.000 | 1.58x / 1.48x / 1.47x |
+
+The matrix is a targeted diagnostic workload. It does not represent a complete game and it does not replace the standard mixed arena run. The raw process output is retained in the Here_We_Are checkout under `testing/arena/limit240/other-scenarios/run-20261231-232345/`.

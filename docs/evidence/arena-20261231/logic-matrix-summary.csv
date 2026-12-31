@@ -1,0 +1,10 @@
+workload,level,HWA_us_per_step,Ruffle_us_per_step,HWA_speedup_x
+actors,64,135.461,369.792,2.73
+actors,128,421.638,1270.833,3.01
+actors,192,868.125,2708.333,3.12
+projectiles,512,76.006,153.125,2.01
+projectiles,1024,142.269,296.875,2.09
+projectiles,2048,271.413,562.500,2.07
+particles,2048,161.904,256.250,1.58
+particles,4096,350.841,518.750,1.48
+particles,8192,698.739,1025.000,1.47
