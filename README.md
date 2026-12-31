@@ -10,6 +10,8 @@ Fast paths cover selected object, record, dictionary, vector, arithmetic, displa
 
 The generic runtime can execute without a renderer or audio device. BitmapData keeps CPU pixels in runtime-owned state. Hosts implement optional display and media capabilities as required by their platform.
 
+AIR support is a partial 2D compatibility surface for common `NativeApplication`, `File`, `FileStream`, `Capabilities`, `Timer`, and headless `NativeWindow` behavior. It excludes Stage3D and native file-picker integration. See [AIR compatibility](docs/AIR_COMPATIBILITY.md) for the supported subset, host requirements, and regression commands.
+
 ## Build and verify
 
 Requires Haxe and HashLink. The runtime's only declared Haxelib dependency is `format` 3.8.0. For a Windows desktop host, compile the Haxe application with its normal project configuration, rebuild the native plugin, and run the standalone tests:
@@ -18,6 +20,10 @@ Requires Haxe and HashLink. The runtime's only declared Haxelib dependency is `f
 call native\avm2_sljit\rebuild_win64_hdll.bat
 haxe testing\swf-avm2-whole-jit-expansion.hxml
 hl testing\swf-avm2-whole-jit-expansion.hl
+haxe testing\swf-avm2-air-compatibility.hxml
+hl testing\swf-avm2-air-compatibility.hl
+haxe testing\swf-avm2-file-stream.hxml
+hl testing\swf-avm2-file-stream.hl
 haxe testing\swf-direct-runtime-jit.hxml
 hl testing\swf-direct-runtime-jit.hl
 ```

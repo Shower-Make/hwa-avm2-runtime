@@ -1619,6 +1619,26 @@ class SwfAvm2Builtins {
 				name == "defaultConfiguration" ? new SwfAvm2Record() : null;
 			case "Capabilities":
 				switch (name) {
+					case "avHardwareDisable": false;
+					case "hasAccessibility": false;
+					case "hasAudio": false;
+					case "hasAudioEncoder": false;
+					case "hasEmbeddedVideo": false;
+					case "hasIME": false;
+					case "hasMP3": true;
+					case "hasPrinting": false;
+					case "hasScreenBroadcast": false;
+					case "hasScreenPlayback": false;
+					case "hasStreamingAudio": false;
+					case "hasStreamingVideo": false;
+					case "isEmbedded": false;
+					case "localFileReadDisable": false;
+					case "pixelAspectRatio": 1.0;
+					case "screenColor": "color";
+					case "supports32BitProcesses": false;
+					case "supports64BitProcesses": true;
+					case "touchscreenType": "none";
+					case "languages": ["zh-CN"];
 					case "language": "zh-CN";
 					case "os": "Windows 10";
 					case "manufacturer": "Google-HWA-AVM2";

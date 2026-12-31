@@ -1,0 +1,5 @@
+-cp src
+-cp testing
+-lib format
+-main SwfAvm2AirCompatibilityTest
+-hl testing/swf-avm2-air-compatibility.hl

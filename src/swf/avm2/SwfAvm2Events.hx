@@ -33,6 +33,13 @@ class SwfAvm2Events {
 		fields.set("data", fields.get("text"));
 	}
 
+	@:avm2Event("InvokeEvent", "Event")
+	public static function invoke(fields:Map<String, Dynamic>, args:Array<Dynamic>):Void {
+		fields.set("arguments", args.length > 3 && args[3] != null ? args[3] : []);
+		fields.set("currentDirectory", args.length > 4 ? args[4] : null);
+		fields.set("reason", args.length > 5 && args[5] != null ? AS.toString(args[5]) : "standardArguments");
+	}
+
 	@:avm2Event("ErrorEvent", "TextEvent")
 	@:avm2Event("IOErrorEvent", "ErrorEvent")
 	@:avm2Event("SecurityErrorEvent", "ErrorEvent")

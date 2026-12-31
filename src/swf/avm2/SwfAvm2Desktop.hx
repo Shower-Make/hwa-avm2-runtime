@@ -23,6 +23,8 @@ private typedef ClipEntry = {
 @:avm2String("flash.desktop.ClipboardTransferMode.ORIGINAL_PREFERRED", "originalPreferred")
 class SwfAvm2Desktop {
 	public var externalCall:Null<(String, Array<Dynamic>)->Dynamic>;
+	/** AIR NativeApplication singleton owned by this runtime, when requested. */
+	public var nativeApplication:Null<SwfAvm2Object>;
 	final callbacks:Map<String, SwfAvm2Function> = [];
 	var clipboard:Null<ClipboardRecord>;
 
@@ -31,6 +33,7 @@ class SwfAvm2Desktop {
 	public function dispose():Void {
 		callbacks.clear();
 		externalCall = null;
+		nativeApplication = null;
 		if (clipboard != null) clipboard.clear();
 		clipboard = null;
 	}
@@ -38,6 +41,7 @@ class SwfAvm2Desktop {
 	public function traceGcRoots(enqueue:Dynamic->Void):Void {
 		for (fn in callbacks) enqueue(fn);
 		if (clipboard != null) enqueue(clipboard);
+		if (nativeApplication != null) enqueue(nativeApplication);
 	}
 
 	public function invokeCallback(name:String, args:Array<Dynamic>):Dynamic {

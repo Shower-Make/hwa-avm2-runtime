@@ -15,6 +15,11 @@ typedef SwfAvm2ResourceHost = {
 	function deleteFile(path:String):Bool;
 	function writeTextAtomic(path:String, text:String):Bool;
 	function savesDirectory():Null<String>;
+	/** Optional binary-safe counterparts used by AIR FileStream. */
+	@:optional function writeBytesAtomic(path:String, bytes:Bytes):Bool;
+	@:optional function listDirectory(path:String):Array<String>;
+	@:optional function createDirectory(path:String):Bool;
+	@:optional function deleteDirectory(path:String, recursive:Bool):Bool;
 };
 
 /** Audio operations supplied by an AVM2 host. */
@@ -117,19 +122,54 @@ class SwfAvm2HostCapabilities {
 				#end
 			},
 			writeTextAtomic: (path, text) -> writeTextAtomic(path, text),
+			writeBytesAtomic: (path, bytes) -> writeBytesAtomic(path, bytes),
+			listDirectory: path -> {
+				#if sys
+				try return sys.FileSystem.readDirectory(path) catch (_:Dynamic) return [];
+				#else
+				return [];
+				#end
+			},
+			createDirectory: path -> {
+				#if sys
+				try {
+					if (!sys.FileSystem.exists(path)) sys.FileSystem.createDirectory(path);
+					return sys.FileSystem.exists(path) && sys.FileSystem.isDirectory(path);
+				} catch (_:Dynamic) return false;
+				#else
+				return false;
+				#end
+			},
+			deleteDirectory: (path, recursive) -> {
+				#if sys
+				if (recursive) return false;
+				try {
+					if (!sys.FileSystem.exists(path)) return true;
+					if (!sys.FileSystem.isDirectory(path) || sys.FileSystem.readDirectory(path).length != 0) return false;
+					sys.FileSystem.deleteDirectory(path);
+					return true;
+				} catch (_:Dynamic) return false;
+				#else
+				return !recursive;
+				#end
+			},
 			savesDirectory: () -> "saves"
 		});
 
 	}
 
 	static function writeTextAtomic(path:String, text:String):Bool {
+		return writeBytesAtomic(path, Bytes.ofString(text));
+	}
+
+	static function writeBytesAtomic(path:String, bytes:Bytes):Bool {
 		#if sys
 		try {
 			var dir = haxe.io.Path.directory(path);
 			if (!sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
 			var tmp = path + ".tmp";
 			var backup = path + ".previous";
-			sys.io.File.saveContent(tmp, text);
+			sys.io.File.saveBytes(tmp, bytes);
 			if (sys.FileSystem.exists(path)) {
 				if (sys.FileSystem.isDirectory(path) || sys.FileSystem.exists(backup)) return false;
 				sys.FileSystem.rename(path, backup);

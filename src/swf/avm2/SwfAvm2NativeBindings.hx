@@ -54,7 +54,8 @@ private typedef MethodBinder = (SwfAvm2Runtime, SwfAvm2Record) -> SwfAvm2Functio
 	"swf.avm2.SwfAvm2UrlTransfer",
 	"swf.avm2.SwfAvm2Shader",
 	"swf.avm2.SwfAvm2NetConnection", "swf.avm2.SwfAvm2RemoteShared",
-	"swf.avm2.SwfAvm2NetStreams", "swf.avm2.SwfAvm2SystemConcurrency", "swf.avm2.SwfAvm2MediaDevices"
+	"swf.avm2.SwfAvm2NetStreams", "swf.avm2.SwfAvm2SystemConcurrency", "swf.avm2.SwfAvm2MediaDevices",
+	"swf.avm2.SwfAvm2Air"
 ]))
 class SwfAvm2NativeBindings {
 	/** IDs are dense within this build. Persistent snapshots continue to use names. */
