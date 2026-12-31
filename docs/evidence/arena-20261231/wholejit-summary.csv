@@ -1,7 +1,0 @@
-workload,calls_per_sample,checksum,HWA_WholeJIT_median_ms,Ruffle_repetitions_per_sample,Ruffle_SOL_median_ms,Ruffle_sample_resolution_ms
-benchObjects,500000,127376844,1.726627,1,95.000,1
-benchSelfSlots,500000,127376844,1.753330,1,90.000,1
-runTimelineFrameLoop,50000,309735,3.127098,1,42.000,1
-oneStepAtATime,10000,167,1.400709,4,45.000,1
-dispatchFrames,10000,104595,1.753330,8,55.000,1
-literals,10000,100040000,0.020027,8,71.000,1

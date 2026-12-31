@@ -125,6 +125,10 @@ class SwfAvm2FlashCompare {
 			if (expected != actual)
 				throw 'WholeJIT ABI mismatch: expected $expected, native library reports $actual';
 		}
+		if (!sys.FileSystem.exists("testing/as3/FlashVmCompare.swf")) {
+			Sys.println("[SKIP] Flash-compatible comparison fixture is not tracked. Supply testing/as3/FlashVmCompare.swf to run this fixture-based test.");
+			return;
+		}
 		var modes = ["tape", "typed", "jit"];
 		var sessions = [for (m in modes) new CompareSession(m)];
 		var stats = Sys.args().contains("--stats");

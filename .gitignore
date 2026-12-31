@@ -1,11 +1,26 @@
-﻿*.hl
+# HashLink and native build products
+*.hl
 *.hdll
 *.obj
 *.lib
 *.exp
+*.dll
+*.so
+*.dylib
 bin/
 dump/
+dist/
+*.swf
+
+# Local test and benchmark output
+testing/*.out
+testing/*.log
+testing/*.csv
+testing/**/*.log
+testing/**/*.csv
+docs/evidence/
+
+# Editor and operating-system files
 .DS_Store
 Thumbs.db
 *.swp
-testing/*.out

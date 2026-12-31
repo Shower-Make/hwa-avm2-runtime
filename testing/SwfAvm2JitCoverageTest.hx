@@ -15,6 +15,10 @@ class SwfAvm2JitCoverageTest {
 	static var referenceGas:Int;
 	static function main():Void {
 		var args = Sys.args();
+		if (args.length < 2 && !sys.FileSystem.exists("testing/as3/JitCoverageProbe.swf")) {
+			Sys.println("[SKIP] JIT coverage fixture is not tracked. Supply testing/as3/JitCoverageProbe.swf or pass an external SWF path and prefix.");
+			return;
+		}
 		if (args.length >= 2) {
 			if (args[2] == "default") {
 				if (!SwfAbcToHlJit.enableMixedJit || !SwfMixedJit.enableRegions)

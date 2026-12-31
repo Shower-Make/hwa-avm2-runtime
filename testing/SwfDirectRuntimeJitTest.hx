@@ -211,104 +211,107 @@ class SwfDirectRuntimeJitTest {
 		var swfPath = sys.FileSystem.exists("testing/bench_swf/PureComputeBench.swf")
 			? "testing/bench_swf/PureComputeBench.swf"
 			: "/tmp/bench_engines/PureComputeBench.swf";
-		assertTrue(sys.FileSystem.exists(swfPath), 'Missing $swfPath');
+		if (!sys.FileSystem.exists(swfPath)) {
+			Sys.println("[SKIP] Raw-SWF performance segment requires an external testing/bench_swf/PureComputeBench.swf fixture.");
+		} else {
 
-		var tLoad0 = Timer.stamp();
-		var rawSwfBytes = File.getBytes(swfPath);
-		var benchModule = SwfAbcModule.fromSwfBytes(rawSwfBytes);
-		var benchVm = new SwfAvm2Runtime(null, benchModule, 0xCAFEBABE);
-		benchVm.instructionLimit = 0x3FFFFFFF;
-		var kernel = benchVm.instantiateByName("PureBenchKernel");
-		assertTrue(kernel != null, "PureBenchKernel instantiated directly from raw .swf");
+			var tLoad0 = Timer.stamp();
+			var rawSwfBytes = File.getBytes(swfPath);
+			var benchModule = SwfAbcModule.fromSwfBytes(rawSwfBytes);
+			var benchVm = new SwfAvm2Runtime(null, benchModule, 0xCAFEBABE);
+			benchVm.instructionLimit = 0x3FFFFFFF;
+			var kernel = benchVm.instantiateByName("PureBenchKernel");
+			assertTrue(kernel != null, "PureBenchKernel instantiated directly from raw .swf");
 
-		var kCls = benchModule.classesByName.get("PureBenchKernel");
-		var mResetOop = kCls.methods.get("resetOop").methodIndex;
-		var mStepInt = kCls.methods.get("stepInt").methodIndex;
-		var mStepFloat = kCls.methods.get("stepFloat").methodIndex;
-		var mStepOop = kCls.methods.get("stepOop").methodIndex;
+			var kCls = benchModule.classesByName.get("PureBenchKernel");
+			var mResetOop = kCls.methods.get("resetOop").methodIndex;
+			var mStepInt = kCls.methods.get("stepInt").methodIndex;
+			var mStepFloat = kCls.methods.get("stepFloat").methodIndex;
+			var mStepOop = kCls.methods.get("stepOop").methodIndex;
 
-		// Trigger lazy runtime JIT compilation on first call and measure total cold-load + JIT compile latency!
-		benchVm.callMethodInt0(kernel, mResetOop);
-		var coldLoadAndJitMs = (Timer.stamp() - tLoad0) * 1000.0;
-		assertTrue(kCls.jitCompiled && kCls.jitModule != null, "PureBenchKernel compiled at runtime");
-		Sys.println('[PASS] Raw PureComputeBench.swf (${rawSwfBytes.length} bytes) parsed + runtime-compiled in ${fmt(coldLoadAndJitMs)} ms (isSljitNative=${kCls.jitModule.isSljitNative}, isNativeHlJit=${kCls.jitModule.isNativeHlJit})');
-
-		// Verify 250-round checksums bit-for-bit vs Adobe Flash Player 32.0.0.465
-		var chkInt:Int = 1;
-		for (_ in 0...250)
-			chkInt = benchVm.callMethodInt1(kernel, mStepInt, chkInt);
-		var chkFlt:Float = 0.5;
-		for (_ in 0...250)
-			chkFlt = benchVm.callMethodFloat1(kernel, mStepFloat, chkFlt);
-		benchVm.callMethodInt0(kernel, mResetOop);
-		var chkOop:Int = 0;
-		for (_ in 0...250)
-			chkOop = benchVm.callMethodInt0(kernel, mStepOop);
-
-		var refBenchVm = new SwfAvm2Runtime(null, SwfAbcModule.fromSwfBytes(rawSwfBytes), 0xCAFEBABE);
-		refBenchVm.jitEnabled = false;
-		refBenchVm.instructionLimit = 0x3FFFFFFF;
-		var refKernel = refBenchVm.instantiateByName("PureBenchKernel");
-		var refFlt1:Float = refBenchVm.callMethodFloat1(refKernel, mStepFloat, 0.5);
-		var jitFlt1:Float = benchVm.callMethodFloat1(kernel, mStepFloat, 0.5);
-		var refFlt:Float = 0.5;
-		for (_ in 0...250)
-			refFlt = refBenchVm.callMethodFloat1(refKernel, mStepFloat, refFlt);
-		refBenchVm.dispose();
-		assertTrue(chkInt == -868495043, '250-round Int checksum mismatch: $chkInt != -868495043');
-		assertTrue(!Math.isNaN(jitFlt1) && Math.abs(jitFlt1 - refFlt1) <= 1e-12, '1-round Float checksum mismatch: $jitFlt1 != $refFlt1');
-		assertTrue(chkFlt == refFlt || Math.abs(chkFlt - refFlt) <= 1e-12, '250-round Float checksum mismatch: $chkFlt != $refFlt');
-		assertTrue(chkOop == 499750000, '250-round OOP checksum mismatch: $chkOop != 499750000');
-		Sys.println('[PASS] 250-round checksums match Official Adobe Flash Player 32 & interpreter: int=$chkInt flt=$chkFlt oop=$chkOop');
-
-		// Timed Benchmark: 2,500 rounds (435.1325M AVM2 ops), normalized per 250 rounds (43.51325M AVM2 ops)
-		var bestIntMs = 1e9;
-		var bestFloatMs = 1e9;
-		var bestOopMs = 1e9;
-		var endInt2500:Int = 0;
-		var endOop2500:Int = 0;
-
-		for (trial in 0...4) {
-			var ti0 = Timer.stamp();
-			var sInt:Int = 1;
-			for (_ in 0...2500)
-				sInt = benchVm.callMethodInt1(kernel, mStepInt, sInt);
-			var dtInt = ((Timer.stamp() - ti0) * 1000.0) / 10.0;
-
-			var tf0 = Timer.stamp();
-			var sFlt:Float = 0.5;
-			for (_ in 0...2500)
-				sFlt = benchVm.callMethodFloat1(kernel, mStepFloat, sFlt);
-			var dtFloat = ((Timer.stamp() - tf0) * 1000.0) / 10.0;
-
+			// Trigger lazy runtime JIT compilation on first call and measure total cold-load + JIT compile latency!
 			benchVm.callMethodInt0(kernel, mResetOop);
-			var to0 = Timer.stamp();
-			var sOop:Int = 0;
-			for (_ in 0...2500)
-				sOop = benchVm.callMethodInt0(kernel, mStepOop);
-			var dtOop = ((Timer.stamp() - to0) * 1000.0) / 10.0;
+			var coldLoadAndJitMs = (Timer.stamp() - tLoad0) * 1000.0;
+			assertTrue(kCls.jitCompiled && kCls.jitModule != null, "PureBenchKernel compiled at runtime");
+			Sys.println('[PASS] Raw PureComputeBench.swf (${rawSwfBytes.length} bytes) parsed + runtime-compiled in ${fmt(coldLoadAndJitMs)} ms (isSljitNative=${kCls.jitModule.isSljitNative}, isNativeHlJit=${kCls.jitModule.isNativeHlJit})');
 
-			endInt2500 = sInt;
-			endOop2500 = sOop;
+			// Verify 250-round checksums bit-for-bit vs Adobe Flash Player 32.0.0.465
+			var chkInt:Int = 1;
+			for (_ in 0...250)
+				chkInt = benchVm.callMethodInt1(kernel, mStepInt, chkInt);
+			var chkFlt:Float = 0.5;
+			for (_ in 0...250)
+				chkFlt = benchVm.callMethodFloat1(kernel, mStepFloat, chkFlt);
+			benchVm.callMethodInt0(kernel, mResetOop);
+			var chkOop:Int = 0;
+			for (_ in 0...250)
+				chkOop = benchVm.callMethodInt0(kernel, mStepOop);
 
-			if (trial > 0) {
-				if (dtInt < bestIntMs) bestIntMs = dtInt;
-				if (dtFloat < bestFloatMs) bestFloatMs = dtFloat;
-				if (dtOop < bestOopMs) bestOopMs = dtOop;
+			var refBenchVm = new SwfAvm2Runtime(null, SwfAbcModule.fromSwfBytes(rawSwfBytes), 0xCAFEBABE);
+			refBenchVm.jitEnabled = false;
+			refBenchVm.instructionLimit = 0x3FFFFFFF;
+			var refKernel = refBenchVm.instantiateByName("PureBenchKernel");
+			var refFlt1:Float = refBenchVm.callMethodFloat1(refKernel, mStepFloat, 0.5);
+			var jitFlt1:Float = benchVm.callMethodFloat1(kernel, mStepFloat, 0.5);
+			var refFlt:Float = 0.5;
+			for (_ in 0...250)
+				refFlt = refBenchVm.callMethodFloat1(refKernel, mStepFloat, refFlt);
+			refBenchVm.dispose();
+			assertTrue(chkInt == -868495043, '250-round Int checksum mismatch: $chkInt != -868495043');
+			assertTrue(!Math.isNaN(jitFlt1) && Math.abs(jitFlt1 - refFlt1) <= 1e-12, '1-round Float checksum mismatch: $jitFlt1 != $refFlt1');
+			assertTrue(chkFlt == refFlt || Math.abs(chkFlt - refFlt) <= 1e-12, '250-round Float checksum mismatch: $chkFlt != $refFlt');
+			assertTrue(chkOop == 499750000, '250-round OOP checksum mismatch: $chkOop != 499750000');
+			Sys.println('[PASS] 250-round checksums match Official Adobe Flash Player 32 & interpreter: int=$chkInt flt=$chkFlt oop=$chkOop');
+
+			// Timed Benchmark: 2,500 rounds (435.1325M AVM2 ops), normalized per 250 rounds (43.51325M AVM2 ops)
+			var bestIntMs = 1e9;
+			var bestFloatMs = 1e9;
+			var bestOopMs = 1e9;
+			var endInt2500:Int = 0;
+			var endOop2500:Int = 0;
+
+			for (trial in 0...4) {
+				var ti0 = Timer.stamp();
+				var sInt:Int = 1;
+				for (_ in 0...2500)
+					sInt = benchVm.callMethodInt1(kernel, mStepInt, sInt);
+				var dtInt = ((Timer.stamp() - ti0) * 1000.0) / 10.0;
+
+				var tf0 = Timer.stamp();
+				var sFlt:Float = 0.5;
+				for (_ in 0...2500)
+					sFlt = benchVm.callMethodFloat1(kernel, mStepFloat, sFlt);
+				var dtFloat = ((Timer.stamp() - tf0) * 1000.0) / 10.0;
+
+				benchVm.callMethodInt0(kernel, mResetOop);
+				var to0 = Timer.stamp();
+				var sOop:Int = 0;
+				for (_ in 0...2500)
+					sOop = benchVm.callMethodInt0(kernel, mStepOop);
+				var dtOop = ((Timer.stamp() - to0) * 1000.0) / 10.0;
+
+				endInt2500 = sInt;
+				endOop2500 = sOop;
+
+				if (trial > 0) {
+					if (dtInt < bestIntMs) bestIntMs = dtInt;
+					if (dtFloat < bestFloatMs) bestFloatMs = dtFloat;
+					if (dtOop < bestOopMs) bestOopMs = dtOop;
+				}
 			}
-		}
 
-		assertTrue(endInt2500 == -1846916133, '2500-round Int checksum mismatch: $endInt2500 != -1846916133');
-		assertTrue(endOop2500 == 702532704, '2500-round OOP checksum mismatch: $endOop2500 != 702532704');
+			assertTrue(endInt2500 == -1846916133, '2500-round Int checksum mismatch: $endInt2500 != -1846916133');
+			assertTrue(endOop2500 == 702532704, '2500-round OOP checksum mismatch: $endOop2500 != 702532704');
 
-		var totalMs = bestIntMs + bestFloatMs + bestOopMs;
-		Sys.println('=== Direct Raw-SWF SwfAvm2Runtime Result (Normalized per 250 rounds = 43.51325M AVM2 ops) ===');
-		Sys.println('  stepInt   (12.50M ops): ${fmt(bestIntMs)} ms (${fmt(12.50425 / (bestIntMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 1.70 ms | Ruffle: 39.00 ms');
-		Sys.println('  stepFloat (18.01M ops): ${fmt(bestFloatMs)} ms (${fmt(18.00600 / (bestFloatMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 2.10 ms | Ruffle: 56.00 ms');
-		Sys.println('  stepOop   (13.00M ops): ${fmt(bestOopMs)} ms (${fmt(13.00300 / (bestOopMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 7.80 ms | Ruffle: 41.00 ms');
-		Sys.println('  TOTAL     (43.51M ops): ${fmt(totalMs)} ms (${fmt(43.51325 / (totalMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 11.60 ms | Ruffle: 136.00 ms');
-		Sys.println('  2500-round checksums  : endInt=$endInt2500 endOop=$endOop2500');
+			var totalMs = bestIntMs + bestFloatMs + bestOopMs;
+			Sys.println('=== Direct Raw-SWF SwfAvm2Runtime Result (Normalized per 250 rounds = 43.51325M AVM2 ops) ===');
+			Sys.println('  stepInt   (12.50M ops): ${fmt(bestIntMs)} ms (${fmt(12.50425 / (bestIntMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 1.70 ms | Ruffle: 39.00 ms');
+			Sys.println('  stepFloat (18.01M ops): ${fmt(bestFloatMs)} ms (${fmt(18.00600 / (bestFloatMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 2.10 ms | Ruffle: 56.00 ms');
+			Sys.println('  stepOop   (13.00M ops): ${fmt(bestOopMs)} ms (${fmt(13.00300 / (bestOopMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 7.80 ms | Ruffle: 41.00 ms');
+			Sys.println('  TOTAL     (43.51M ops): ${fmt(totalMs)} ms (${fmt(43.51325 / (totalMs / 1000.0))} Mops/s) | Flash32 NanoJIT: 11.60 ms | Ruffle: 136.00 ms');
+			Sys.println('  2500-round checksums  : endInt=$endInt2500 endOop=$endOop2500');
 
+			}
 		verifyAvm2ReviewRegressions();
 	}
 

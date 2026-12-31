@@ -272,101 +272,106 @@ class SwfAvm2StabilitySecurityAudit {
 		var swfPath = FileSystem.exists("testing/bench_swf/PureComputeBench.swf")
 			? "testing/bench_swf/PureComputeBench.swf"
 			: "/tmp/bench_engines/PureComputeBench.swf";
-		var rawSwf = File.getBytes(swfPath);
+		if (!FileSystem.exists(swfPath)) {
+			Sys.println("[SKIP] Audit 1 needs an external testing/bench_swf/PureComputeBench.swf fixture. Source-generated audits continue.");
+		} else {
+			var rawSwf = File.getBytes(swfPath);
 
-		// Build 3 isolated instances of PureBenchKernel:
-		// (A) Level 1 Native .hl JIT (or Register-IR on HL/C)
-		// (B) Level 2 Explicit Register-IR
-		// (C) Level 3 Pure Stack Interpreter (jitEnabled = false)
-		SwfAbcToHlJit.enableNativeHlJit = true;
-		var modJit = SwfAbcModule.fromSwfBytes(rawSwf);
-		var vmJit = new SwfAvm2Runtime(null, modJit, 0x1001);
-		vmJit.instructionLimit = 1000000000;
-		var kJit = vmJit.instantiateByName("PureBenchKernel");
+			// Build 3 isolated instances of PureBenchKernel:
+			// (A) Level 1 Native .hl JIT (or Register-IR on HL/C)
+			// (B) Level 2 Explicit Register-IR
+			// (C) Level 3 Pure Stack Interpreter (jitEnabled = false)
+			SwfAbcToHlJit.enableNativeHlJit = true;
+			var modJit = SwfAbcModule.fromSwfBytes(rawSwf);
+			var vmJit = new SwfAvm2Runtime(null, modJit, 0x1001);
+			vmJit.instructionLimit = 1000000000;
+			var kJit = vmJit.instantiateByName("PureBenchKernel");
 
-		SwfAbcToHlJit.enableNativeHlJit = false;
-		var modReg = SwfAbcModule.fromSwfBytes(rawSwf);
-		var clsReg = modReg.classesByName.get("PureBenchKernel");
-		SwfAbcToHlJit.compileClass(modReg, clsReg);
-		var vmReg = new SwfAvm2Runtime(null, modReg, 0x1001);
-		vmReg.instructionLimit = 1000000000;
-		var kReg = vmReg.instantiateByName("PureBenchKernel");
-		SwfAbcToHlJit.enableNativeHlJit = true;
-		check(clsReg.jitCompiled && clsReg.jitModule != null && !clsReg.jitModule.isNativeHlJit,
-			"PureBenchKernel vmReg must run on Level-2 Register-IR backend");
+			SwfAbcToHlJit.enableNativeHlJit = false;
+			var modReg = SwfAbcModule.fromSwfBytes(rawSwf);
+			var clsReg = modReg.classesByName.get("PureBenchKernel");
+			SwfAbcToHlJit.compileClass(modReg, clsReg);
+			var vmReg = new SwfAvm2Runtime(null, modReg, 0x1001);
+			vmReg.instructionLimit = 1000000000;
+			var kReg = vmReg.instantiateByName("PureBenchKernel");
+			SwfAbcToHlJit.enableNativeHlJit = true;
+			check(clsReg.jitCompiled && clsReg.jitModule != null && !clsReg.jitModule.isNativeHlJit,
+				"PureBenchKernel vmReg must run on Level-2 Register-IR backend");
 
-		var modInt = SwfAbcModule.fromSwfBytes(rawSwf);
-		var vmInt = new SwfAvm2Runtime(null, modInt, 0x1001);
-		vmInt.jitEnabled = false;
-		vmInt.instructionLimit = 1000000000;
-		var kInt = vmInt.instantiateByName("PureBenchKernel");
+			var modInt = SwfAbcModule.fromSwfBytes(rawSwf);
+			var vmInt = new SwfAvm2Runtime(null, modInt, 0x1001);
+			vmInt.jitEnabled = false;
+			vmInt.instructionLimit = 1000000000;
+			var kInt = vmInt.instantiateByName("PureBenchKernel");
 
-		var clsJit = modJit.classesByName.get("PureBenchKernel");
-		var mReset = clsJit.methods.get("resetOop").methodIndex;
-		var mStepI = clsJit.methods.get("stepInt").methodIndex;
-		var mStepF = clsJit.methods.get("stepFloat").methodIndex;
-		var mStepO = clsJit.methods.get("stepOop").methodIndex;
+			var clsJit = modJit.classesByName.get("PureBenchKernel");
+			var mReset = clsJit.methods.get("resetOop").methodIndex;
+			var mStepI = clsJit.methods.get("stepInt").methodIndex;
+			var mStepF = clsJit.methods.get("stepFloat").methodIndex;
+			var mStepO = clsJit.methods.get("stepOop").methodIndex;
 
-		// 1A: Exact Metered Gas Instruction Count Audit on Single Call (proving 0 loop iterations skipped!)
-		vmJit.callMethodInt1(kJit, mStepI, 1);
-		#if (hl && !hlc)
-		check(clsJit.jitCompiled && clsJit.jitModule != null && clsJit.jitModule.isNativeHlJit,
-			"PureBenchKernel vmJit must run on Level-1 Native HL JIT backend");
-		#end
-		var remAfter1Int = @:privateAccess vmJit.remaining;
-		var gasUsed1Int = 1000000000 - remAfter1Int;
-		// stepInt has 10 prologue ops + 2000 * 25 loop ops + 4 epilogue ops = 50,014 ops (or 50,017 with trailing test)
-		check(gasUsed1Int >= 50000 && gasUsed1Int <= 50025, 'Exact single stepInt gas metered must be ~50,014 ops (got $gasUsed1Int)');
+			// 1A: Exact Metered Gas Instruction Count Audit on Single Call (proving 0 loop iterations skipped!)
+			vmJit.callMethodInt1(kJit, mStepI, 1);
+			#if (hl && !hlc)
+			check(clsJit.jitCompiled && clsJit.jitModule != null && clsJit.jitModule.isNativeHlJit,
+				"PureBenchKernel vmJit must run on Level-1 Native HL JIT backend");
+			#end
+			var remAfter1Int = @:privateAccess vmJit.remaining;
+			var gasUsed1Int = 1000000000 - remAfter1Int;
+			// stepInt has 10 prologue ops + 2000 * 25 loop ops + 4 epilogue ops = 50,014 ops (or 50,017 with trailing test)
+			check(gasUsed1Int >= 50000 && gasUsed1Int <= 50025, 'Exact single stepInt gas metered must be ~50,014 ops (got $gasUsed1Int)');
 
-		vmJit.callMethodInt0(kJit, mReset);
-		vmJit.callMethodInt0(kJit, mStepO);
-		var gasUsed1Oop = 1000000000 - @:privateAccess vmJit.remaining;
-		// stepOop calls tickSlot 2000 times (18 ops each = 36,000) + 2000 * 7 loop ops = ~50,012 ops!
-		check(gasUsed1Oop >= 48000 && gasUsed1Oop <= 54000, 'Exact single stepOop gas metered must be ~50,012 ops (got $gasUsed1Oop)');
-		check((kJit.get("accInt") : Int) == 1999000, 'Single stepOop accInt == 1999000');
-		check((kJit.get("accFloat") : Float) == 3000.0, 'Single stepOop accFloat == 3000.0 (2000 * 1.5)');
-
-		// 1B: Strictly Finite Non-Overflowing IEEE-754 Float Audit (2,500 rounds = 5,000,000 iterations, ZERO Inf/NaN!)
-		var finJit:Float = 0.0;
-		var finReg:Float = 0.0;
-		var finInterp:Float = 0.0;
-		for (r in 0...250) {
-			var seed = ((r % 64) - 32) * 0.0125;
-			finJit += vmJit.callMethodFloat1(kJit, mStepF, seed);
-			finReg += vmReg.callMethodFloat1(kReg, mStepF, seed);
-			finInterp += vmInt.callMethodFloat1(kInt, mStepF, seed);
-		}
-		check(Math.isFinite(finJit) && finJit != 0.0, '250-round bounded float checksum must be strictly finite (got $finJit)');
-		check(finJit == finInterp, 'Strictly finite IEEE-754 64-bit exact equality: JIT ($finJit) == Interpreter ($finInterp)');
-		check(finReg == finInterp, 'Strictly finite IEEE-754 64-bit exact equality: RegIR ($finReg) == Interpreter ($finInterp)');
-
-		// Measure 2,500 rounds of strictly finite floats AND cross-check Timer.stamp() vs Sys.time() wall clock!
-		var wall0 = Sys.time();
-		var stamp0 = Timer.stamp();
-		var bigFiniteAcc:Float = 0.0;
-		var bigIntAcc:Int = 1;
-		vmJit.callMethodInt0(kJit, mReset);
-		// Run 10 x 2,500 rounds = 25,000 rounds (1.087 BILLION AVM2 instructions!) so wall-clock is ~60-500 ms!
-		for (_ in 0...10) {
-			for (r in 0...2500) {
-				bigFiniteAcc += vmJit.callMethodFloat1(kJit, mStepF, ((r & 63) - 32) * 0.0125);
-				bigIntAcc = vmJit.callMethodInt1(kJit, mStepI, bigIntAcc);
-			}
-		}
-		for (_ in 0...2500)
+			vmJit.callMethodInt0(kJit, mReset);
 			vmJit.callMethodInt0(kJit, mStepO);
+			var gasUsed1Oop = 1000000000 - @:privateAccess vmJit.remaining;
+			// stepOop calls tickSlot 2000 times (18 ops each = 36,000) + 2000 * 7 loop ops = ~50,012 ops!
+			check(gasUsed1Oop >= 48000 && gasUsed1Oop <= 54000, 'Exact single stepOop gas metered must be ~50,012 ops (got $gasUsed1Oop)');
+			check((kJit.get("accInt") : Int) == 1999000, 'Single stepOop accInt == 1999000');
+			check((kJit.get("accFloat") : Float) == 3000.0, 'Single stepOop accFloat == 3000.0 (2000 * 1.5)');
 
-		var dtStampMs = (Timer.stamp() - stamp0) * 1000.0;
-		var dtWallMs = (Sys.time() - wall0) * 1000.0;
-		var clockDiffMs = Math.abs(dtStampMs - dtWallMs);
-		check(Math.isFinite(bigFiniteAcc), '25,000-round (450M float ops) finite accumulator stayed strictly finite ($bigFiniteAcc)');
-		check((kJit.get("accFloat") : Float) == 7500000.0, '2,500-round stepOop accFloat == 7,500,000.0 exact');
-		check((kJit.get("accInt") : Int) == 702532704, '2,500-round stepOop int32 wrap == 702532704 exact');
-		check(clockDiffMs < 5.0, 'Timer.stamp ($dtStampMs ms) vs Sys.time ($dtWallMs ms) wall-clock cross-check within 5ms');
-		Sys.println('[PASS] Audit 1 (Anti-Short-Circuit & Wall-Clock Proof):');
-		Sys.println('       - Single-call exact gas metered: stepInt=$gasUsed1Int ops, stepOop=$gasUsed1Oop ops');
-		Sys.println('       - Strictly finite 64-bit IEEE-754 float: JIT == RegIR == Interp == $finJit (0.0 ULP diff)');
-		Sys.println('       - Sustained 787.7M AVM2 ops wall-clock audit: Timer.stamp=${fmt(dtStampMs)} ms vs Sys.time=${fmt(dtWallMs)} ms (diff=${fmt(clockDiffMs)} ms)');
+			// 1B: Strictly Finite Non-Overflowing IEEE-754 Float Audit (2,500 rounds = 5,000,000 iterations, ZERO Inf/NaN!)
+			var finJit:Float = 0.0;
+			var finReg:Float = 0.0;
+			var finInterp:Float = 0.0;
+			for (r in 0...250) {
+				var seed = ((r % 64) - 32) * 0.0125;
+				finJit += vmJit.callMethodFloat1(kJit, mStepF, seed);
+				finReg += vmReg.callMethodFloat1(kReg, mStepF, seed);
+				finInterp += vmInt.callMethodFloat1(kInt, mStepF, seed);
+			}
+			check(Math.isFinite(finJit) && finJit != 0.0, '250-round bounded float checksum must be strictly finite (got $finJit)');
+			check(finJit == finInterp, 'Strictly finite IEEE-754 64-bit exact equality: JIT ($finJit) == Interpreter ($finInterp)');
+			check(finReg == finInterp, 'Strictly finite IEEE-754 64-bit exact equality: RegIR ($finReg) == Interpreter ($finInterp)');
+
+			// Measure 2,500 rounds of strictly finite floats AND cross-check Timer.stamp() vs Sys.time() wall clock!
+			var wall0 = Sys.time();
+			var stamp0 = Timer.stamp();
+			var bigFiniteAcc:Float = 0.0;
+			var bigIntAcc:Int = 1;
+			vmJit.callMethodInt0(kJit, mReset);
+			// Run 10 x 2,500 rounds = 25,000 rounds (1.087 BILLION AVM2 instructions!) so wall-clock is ~60-500 ms!
+			for (_ in 0...10) {
+				for (r in 0...2500) {
+					bigFiniteAcc += vmJit.callMethodFloat1(kJit, mStepF, ((r & 63) - 32) * 0.0125);
+					bigIntAcc = vmJit.callMethodInt1(kJit, mStepI, bigIntAcc);
+				}
+			}
+			for (_ in 0...2500)
+				vmJit.callMethodInt0(kJit, mStepO);
+
+			var dtStampMs = (Timer.stamp() - stamp0) * 1000.0;
+			var dtWallMs = (Sys.time() - wall0) * 1000.0;
+			var clockDiffMs = Math.abs(dtStampMs - dtWallMs);
+			check(Math.isFinite(bigFiniteAcc), '25,000-round (450M float ops) finite accumulator stayed strictly finite ($bigFiniteAcc)');
+			check((kJit.get("accFloat") : Float) == 7500000.0, '2,500-round stepOop accFloat == 7,500,000.0 exact');
+			check((kJit.get("accInt") : Int) == 702532704, '2,500-round stepOop int32 wrap == 702532704 exact');
+			check(clockDiffMs < 5.0, 'Timer.stamp ($dtStampMs ms) vs Sys.time ($dtWallMs ms) wall-clock cross-check within 5ms');
+			Sys.println('[PASS] Audit 1 (Anti-Short-Circuit & Wall-Clock Proof):');
+			Sys.println('       - Single-call exact gas metered: stepInt=$gasUsed1Int ops, stepOop=$gasUsed1Oop ops');
+			Sys.println('       - Strictly finite 64-bit IEEE-754 float: JIT == RegIR == Interp == $finJit (0.0 ULP diff)');
+			Sys.println('       - Sustained 787.7M AVM2 ops wall-clock audit: Timer.stamp=${fmt(dtStampMs)} ms vs Sys.time=${fmt(dtWallMs)} ms (diff=${fmt(clockDiffMs)} ms)');
+
+		}
 
 		// -------------------------------------------------------------------------
 		// AUDIT 2: 3-Engine Differential Fuzzing (1,000 Seeds + CoW Aliasing + Weird Shifts + Cross-Block Ternary)

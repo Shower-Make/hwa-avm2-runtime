@@ -1,20 +1,18 @@
 # HWA AVM2 Runtime
 
-An embeddable ActionScript 3 / AVM2 and SWF runtime extracted from [Here_We_Are](https://github.com/Shower-Make/Here_We_Are). The runtime owns generic SWF loading, AVM2 execution, playerglobal-compatible state, snapshots, headless fallbacks, and VM regression tests. The host application provides concrete display, media, resource, font, video, and platform services. Here_We_Are retains GGPO, battle logic, game-specific rollback policy, hitbox extraction, and its Heaps display integration.
+An embeddable ActionScript 3, AVM2, and SWF runtime extracted from [Here_We_Are](https://github.com/Shower-Make/Here_We_Are). This repository owns generic SWF loading, AVM2 execution, playerglobal-compatible state, snapshots, headless fallbacks, and VM regression tests. The Here_We_Are host owns game and rollback policy, hitbox extraction, its Heaps display integration, and concrete media and platform services.
 
-## Execution and JIT
+The runtime can execute without a renderer or audio device. `BitmapData` keeps CPU pixels in runtime-owned state. Full JIT is enabled by default, with interpreter and JIT controls available for differential tests. WholeJIT lowers eligible whole methods to native code through the bundled SLJIT backend and runtime-specific C fast paths. An incompatible or missing native plugin leaves interpreter fallback available.
 
-Full JIT is enabled by default. The runtime keeps interpreter and JIT controls for differential tests. Typed JIT and mixed execution are available, with the WholeJIT lowering eligible whole methods to native code through the bundled SLJIT backend and runtime-specific C fast paths. WholeJIT ABI compatibility is checked when the native plugin loads. An incompatible or missing plugin leaves interpreter fallback available.
+AIR support is a partial 2D compatibility surface for common `NativeApplication`, `File`, `FileStream`, `Capabilities`, `Timer`, and headless `NativeWindow` behavior. It excludes Stage3D, native file-picker integration, and operating-system window lifecycle behavior. See [AIR compatibility](docs/AIR_COMPATIBILITY.md) and [host capability contracts](docs/HOST_CAPABILITIES.md).
 
-Fast paths cover selected object, record, dictionary, vector, arithmetic, display-property, and exact type-name operations. Type or host cases that are not proven safe use the VM fallback. This is a growing compatibility surface, so use the differential and expansion tests when changing emitted opcodes or native layouts.
+## Source and test asset policy
 
-The generic runtime can execute without a renderer or audio device. BitmapData keeps CPU pixels in runtime-owned state. Hosts implement optional display and media capabilities as required by their platform.
-
-AIR support is a partial 2D compatibility surface for common `NativeApplication`, `File`, `FileStream`, `Capabilities`, `Timer`, and headless `NativeWindow` behavior. It excludes Stage3D and native file-picker integration. See [AIR compatibility](docs/AIR_COMPATIBILITY.md) for the supported subset, host requirements, and regression commands.
+GitHub contains the Haxe, C, and AS3 sources, build scripts, test sources, core documentation, and license notices. Generated `.hl`, `.hdll`, object, library, package, log, and benchmark output files are not tracked. SWF fixtures are also excluded from the repository. Tests that need a SWF accept an externally supplied fixture where supported, and otherwise print an explicit skip message. The AS3 source for `FlashVmCompare` and `JitCoverageProbe` remains under `testing/as3`.
 
 ## Build and verify
 
-Requires Haxe and HashLink. The runtime's only declared Haxelib dependency is `format` 3.8.0. For a Windows desktop host, compile the Haxe application with its normal project configuration, rebuild the native plugin, and run the standalone tests:
+Requirements are Haxe, HashLink, and the `format` Haxelib dependency at version 3.8.0. For a Windows desktop host, rebuild the native plugin and compile/run the standalone checks from the repository root.
 
 ```bat
 call native\avm2_sljit\rebuild_win64_hdll.bat
@@ -24,21 +22,16 @@ haxe testing\swf-avm2-air-compatibility.hxml
 hl testing\swf-avm2-air-compatibility.hl
 haxe testing\swf-avm2-file-stream.hxml
 hl testing\swf-avm2-file-stream.hl
+haxe testing\swf-avm2-host-capabilities.hxml
+hl testing\swf-avm2-host-capabilities.hl
 haxe testing\swf-direct-runtime-jit.hxml
 hl testing\swf-direct-runtime-jit.hl
 ```
 
-`MIGRATION.md` describes the sibling-checkout integration and platform build notes. `docs/HOST_CAPABILITIES.md` describes host service contracts. `THIRD_PARTY_NOTICES.md` lists source dependencies and license evidence.
+The direct runtime test runs its source-generated AVM2, JIT, and rollback assertions without a SWF fixture. Its raw-SWF performance segment reports a skip when `PureComputeBench.swf` is unavailable. The standalone comparison and JIT coverage tests likewise report skips unless their fixtures are supplied. Haxe-generated `.hl` files are local build products and are ignored by Git.
 
-## Performance evidence
+For integration details across sibling checkouts and host builds, see [MIGRATION.md](MIGRATION.md).
 
-- [AVM2 microbenchmarks and WholeJIT 0.2.0 ABI 2 report](docs/evidence/wholejit-20261230/README.md) is historical and should not be read as a report for the current ABI 3 plugin.
-- [ABI 3 microbenchmarks, 240 Hz HWA/Ruffle synthetic stress test, and type-guard A/B](docs/evidence/arena-20261231/README.md) records the current standalone microbenchmarks plus one visible and headless HWA/Ruffle pass. The arena fixture is locally authored and inspired by a dense fighting-game workload. It is not a test of BleachVsNaruto or another complete game.
-- [Queued display-transform bridge follow-up](docs/evidence/arena-20270101/README.md) records the guarded dirty-peer fast path, its regression suites, and the callback reduction observed in the same 240 Hz fixture.
-- [December 29 captures](docs/evidence/flash-compare-20261229) remain historical evidence.
+## Open-source origins
 
-The most recent isolated type-guard A/B ran three processes per plugin. The median headless combat step time went from 21.65 ms on the previous ABI 3 plugin to 0.813 ms on the optimized plugin, with matching gas and state digest. All 352 WholeJIT expansion assertions passed with both plugins. See the linked report for workload scope and file hashes.
-
-## Open-source lineage and included code
-
-The runtime source was extracted from Here_We_Are, which is maintained in the same project lineage. The directly declared parser dependency is [HaxeFoundation/format](https://github.com/HaxeFoundation/format). Vendored source includes [SLJIT](https://github.com/zherczeg/sljit) for native JIT code emission and an adapted LZMA decoder from [Igazine/digigun.compress.hx](https://github.com/Igazine/digigun.compress.hx). License details and the available version evidence are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Host-only packages such as Heaps and hlsdl are not listed as runtime dependencies.
+This runtime follows the source lineage of [Here_We_Are](https://github.com/Shower-Make/Here_We_Are), under the same project publisher. Its direct Haxe library dependency is [HaxeFoundation/format](https://github.com/HaxeFoundation/format). Vendored code includes [SLJIT](https://github.com/zherczeg/sljit) for native JIT code emission and an adapted LZMA decoder from [Igazine/digigun.compress.hx](https://github.com/Igazine/digigun.compress.hx). Versions and license notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Host-only dependencies such as Heaps and hlsdl are not runtime dependencies declared here.

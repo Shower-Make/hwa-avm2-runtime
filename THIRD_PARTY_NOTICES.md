@@ -6,7 +6,7 @@ This file covers third-party code present in this runtime checkout and its decla
 
 | Source | Use in this repository | Evidence and license |
 |---|---|---|
-| [Here_We_Are](https://github.com/Shower-Make/Here_We_Are) | Source project from which the generic SWF and AVM2 runtime was extracted. This is the same project lineage and publisher, rather than a third-party dependency. | `docs/EXTRACTION_PLAN_20261229.md`, `haxelib.json`, and the repository `LICENSE` (MIT). |
+| [Here_We_Are](https://github.com/Shower-Make/Here_We_Are) | Source project lineage from which the generic SWF and AVM2 runtime was separated. It is maintained by the same project publisher and is not a third-party runtime dependency. | Repository `LICENSE` (MIT), `haxelib.json`, and source history. |
 | [HaxeFoundation/format](https://github.com/HaxeFoundation/format) | Direct dependency `format` 3.8.0, used for SWF/ABC format support. | `haxelib.json` pins 3.8.0. The installed 3.8.0 package metadata says `BSD`; its source headers carry the Haxe Project Contributors 2008 BSD-style two-condition notice. |
 
 ## Vendored source
@@ -42,6 +42,6 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER(S) AND CONTRIBUTORS "AS IS" AN
 
 ## Binary redistribution
 
-The runtime repository includes a prebuilt `avm2_sljit.hdll`. A distribution that includes this native library must retain the SLJIT binary notice above. The `format` library is currently a build-time dependency and is compiled into the HashLink output by the normal Haxe build. Review the actual shipped artifact set before assembling a release package.
+This source repository does not track prebuilt runtime libraries or SWF test fixtures. A distribution that builds or includes the SLJIT native library must retain the SLJIT binary notice above. The `format` library is a build-time dependency and is compiled into the HashLink output by the normal Haxe build. Review the actual shipped artifact set before assembling a release package.
 
 The application host may use additional packages such as Heaps, hlsdl, hscript, and other Haxe libraries. They are not direct dependencies declared by this runtime's `haxelib.json`; see the host repository's own notices for those packages.
